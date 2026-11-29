@@ -146,6 +146,19 @@ fn svc_stop(t: Tw, svc: &str, start_back: &str) -> Tw {
     t.ps(&apply, &revert, "")
 }
 
+/// Tweaks built from another one: MSI interrupts for network and USB controllers reuse the graphics card script with other device classes.
+fn derived(v: &[Tw]) -> Vec<Tw> {
+    let Some(g) = v.iter().find(|t| t.id == "g_msi_gpu") else { return vec![] };
+    let swap = |s: &str| s.replace("-Class Display", "-Class Net,USB");
+    let mut t = g.clone();
+    t.id = "pt_msi_net_usb".into();
+    t.name = "Message-signaled interrupts (MSI) for network and USB controllers".into();
+    t.what = "Switches the network card and USB controllers to MSI interrupts. Interrupts from your mouse, keyboard and network then don't share a line with other devices. Most modern drivers already do this.".into();
+    t.apply_ps = swap(&g.apply_ps); t.revert_ps = swap(&g.revert_ps); t.check_ps = swap(&g.check_ps);
+    t.source = (PC_TUNING.0.to_string(), PC_TUNING.1.to_string());
+    vec![t]
+}
+
 pub fn gaming() -> Vec<Tw> {
     use Cat::*; use Effect::*; use Evidence::*; use Risk::*;
     const SM: &str = r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
@@ -381,6 +394,94 @@ if ($n) { Remove-NetQosPolicy -Name $n -Confirm:$false -ErrorAction SilentlyCont
             .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "DisableAutomaticRestartSignOn", "DWord", "1"),
         tw("pt_zone_info_off", "Stop marking downloads as 'from the internet'", "Downloaded files are no longer tagged, so Windows stops asking 'Do you want to run this file?' and blocking macros in downloaded documents.", "SECURITY: you lose SmartScreen and Office protection for downloaded files.", Security, NotSpeed, SignOut, High, PC_TUNING)
             .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments", "SaveZoneInformation", "DWord", "1"),
+        // ---- more from valleyofdoom/PC-Tuning (registry options file and the Windows chapter) ----
+        tw("pt_mouse_accel_off", "Turn off pointer acceleration (Enhance pointer precision)", "The cursor and aiming move the same distance for the same hand movement, whatever the speed. Most FPS players want this.", "Desktop mouse movement feels different for a day or two.", Latency, NotSpeed, SignOut, Low, PC_TUNING)
+            .reg(r"HKCU:\Control Panel\Mouse", "MouseSpeed", "String", "0")
+            .reg(r"HKCU:\Control Panel\Mouse", "MouseThreshold1", "String", "0")
+            .reg(r"HKCU:\Control Panel\Mouse", "MouseThreshold2", "String", "0"),
+        tw("pt_bg_apps_off", "Stop Store apps running in the background", "Windows apps can no longer wake up and use CPU, memory and network while you play.", "Live tiles, some notifications and mail/calendar sync from Store apps stop until you open them.", Fps, Mixed, SignOut, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsRunInBackground", "DWord", "2"),
+        tw("pt_transparency_off", "Turn off window transparency", "The Start menu and taskbar stop blurring what is behind them, which takes a little work off the GPU.", "Windows looks flatter.", Debloat, Mixed, Now, Low, PC_TUNING)
+            .reg(r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", "DWord", "0"),
+        tw("pt_telemetry_off", "Turn off Windows telemetry", "Sets diagnostic data to the minimum, limits log and dump collection, and stops the DiagTrack service that sends it.", "Windows Home and Pro still send basic diagnostic data, since only Enterprise honours 'off'. The service and extra collection do stop.", Privacy, NotSpeed, Reboot, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "LimitDiagnosticLogCollection", "DWord", "1")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "LimitDumpCollection", "DWord", "1")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "DoNotShowFeedbackNotifications", "DWord", "1")
+            .svc("DiagTrack", "Disabled"),
+        tw("pt_activity_feed_off", "Turn off the Windows activity feed", "Windows stops recording and uploading which apps and files you used (the Timeline history).", "No activity history in Task View.", Privacy, NotSpeed, SignOut, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\System", "EnableActivityFeed", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\System", "PublishUserActivities", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\System", "UploadUserActivities", "DWord", "0"),
+        tw("pt_store_updates_off", "Stop Store apps updating themselves", "No surprise downloads in the middle of a match.", "Store apps only update when you do it yourself.", Debloat, NotSpeed, Now, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore", "AutoDownload", "DWord", "2"),
+        tw("pt_wu_drivers_off", "Stop Windows Update replacing your graphics driver", "Windows Update stops installing its own (usually older) drivers over the ones you chose. A common cause of 'it was fine until the update'.", "You install driver updates yourself, from NVIDIA, AMD or Intel.", Debloat, NotSpeed, Reboot, Medium, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate", "ExcludeWUDriversInQualityUpdate", "DWord", "1")
+            .reg(r"HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", "ExcludeWUDriversInQualityUpdate", "DWord", "1")
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching", "SearchOrderConfig", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\DriverSearching", "SearchOrderConfig", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\DriverSearching", "DontSearchWindowsUpdate", "DWord", "1"),
+        tw("pt_wu_auto_off", "Stop Windows installing updates automatically", "Updates no longer download and install by themselves, so they can't start in the middle of a game.", "SECURITY: you no longer get security patches unless you check for them yourself. Easy to forget.", Security, NotSpeed, Reboot, High, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", "NoAutoUpdate", "DWord", "1"),
+        tw("pt_remote_assist_off", "Turn off Remote Assistance", "Nobody can be invited to take control of your PC through Windows' built-in help feature. Also one less thing listening.", "You can't use Windows Remote Assistance. Other remote tools aren't affected.", Privacy, NotSpeed, Now, Low, PC_TUNING)
+            .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance", "fAllowToGetHelp", "DWord", "0"),
+        tw("pt_online_tips_off", "Stop Settings fetching online tips", "The Settings app stops asking Microsoft for tips and help content.", "None.", Privacy, NotSpeed, Now, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "AllowOnlineTips", "DWord", "0"),
+        tw("pt_file_ext_show", "Show file extensions", "File names show .exe, .pdf and so on, so 'photo.jpg.exe' can't pass as a picture. Not a speed tweak, just safer.", "None.", Debloat, NotSpeed, SignOut, Low, PC_TUNING)
+            .reg(r"HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideFileExt", "DWord", "0"),
+        power(tw("pt_idle_states_off", "Keep the CPU out of deep sleep states (disable idle states)", "Forces C-state 0, so a core never has to wake up before it can run your game's next instruction. Aimed at the lowest and steadiest latency.", "The CPU always draws full idle power and runs hot. It can lower boost clocks on Intel Turbo or AMD Precision Boost, and with Hyper-Threading can make single-thread speed worse. Test before keeping it.", Latency, Mixed, Now, Medium, PC_TUNING),
+            "pwr_idledisable", "SUB_PROCESSOR", "IDLEDISABLE", 1),
+        tw("pt_netbios_off", "Turn off NetBIOS over TCP/IP", "Stops Windows answering old-style network name requests on ports 137-139. Less background chatter and less exposed to the local network.", "Very old file-sharing setups by computer name may stop working. Normal sharing by IP or modern names is fine.", Privacy, NotSpeed, Now, Low, PC_TUNING)
+            .ps(r#"$base = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
+New-Item -Path HKCU:\Software\Pitcrew\NetBios -Force | Out-Null
+foreach ($k in @(Get-ChildItem $base -ErrorAction Stop)) {
+  $n = $k.PSChildName
+  $cur = (Get-ItemProperty -LiteralPath $k.PSPath).NetbiosOptions
+  if ($null -eq (Get-ItemProperty HKCU:\Software\Pitcrew\NetBios).$n) { Set-ItemProperty HKCU:\Software\Pitcrew\NetBios -Name $n -Value ([int]$cur) }
+  Set-ItemProperty -LiteralPath $k.PSPath -Name NetbiosOptions -Value 2 -Type DWord }"#,
+                r#"$base = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
+$b = Get-ItemProperty HKCU:\Software\Pitcrew\NetBios -ErrorAction SilentlyContinue
+foreach ($k in @(Get-ChildItem $base -ErrorAction SilentlyContinue)) {
+  $old = $b.($k.PSChildName)
+  if ($null -ne $old) { Set-ItemProperty -LiteralPath $k.PSPath -Name NetbiosOptions -Value ([int]$old) -Type DWord } }
+Remove-Item HKCU:\Software\Pitcrew\NetBios -ErrorAction SilentlyContinue"#,
+                r#"$base = 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
+$all = @(Get-ChildItem $base -ErrorAction SilentlyContinue); ($all.Count -gt 0) -and -not ($all | Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath).NetbiosOptions -ne 2 })"#),
+        tw("pt_nic_power_off", "Turn off Ethernet and Wi-Fi power saving (EEE, Green Ethernet)", "Network cards that nap between packets can add small delays and random dropouts. This turns those power-saving options off on every adapter that has them.", "Your network connection drops for a few seconds while each adapter restarts. Slightly more power use.", Latency, Mixed, Now, Low, PC_TUNING)
+            .ps(r#"$kw = @('*EEE','EEE','EnableGreenEthernet','GreenEthernet','PowerSavingMode','AdvancedEEE','ULPMode','EEELinkAdvertisement')
+$hit = @(Get-NetAdapterAdvancedProperty -ErrorAction Stop | Where-Object { $kw -contains $_.RegistryKeyword -and ([string]($_.RegistryValue | Select-Object -First 1)) -ne '0' })
+if ($hit.Count -eq 0) { throw 'None of your network adapters have those power-saving options, or they are already off.' }
+$saved = @($hit | ForEach-Object { [pscustomobject]@{ n = $_.Name; k = $_.RegistryKeyword; v = [string]($_.RegistryValue | Select-Object -First 1) } })
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+if ($null -eq (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).nic_power_json) { Set-ItemProperty HKCU:\Software\Pitcrew -Name nic_power_json -Value (ConvertTo-Json -InputObject $saved -Compress) }
+foreach ($s in $saved) { Set-NetAdapterAdvancedProperty -Name $s.n -RegistryKeyword $s.k -RegistryValue '0' -ErrorAction Stop }"#,
+                r#"$j = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).nic_power_json
+if ($j) {
+  foreach ($s in @($j | ConvertFrom-Json)) { Set-NetAdapterAdvancedProperty -Name $s.n -RegistryKeyword $s.k -RegistryValue $s.v -ErrorAction SilentlyContinue }
+  Remove-ItemProperty HKCU:\Software\Pitcrew -Name nic_power_json }"#,
+                r#"$kw = @('*EEE','EEE','EnableGreenEthernet','GreenEthernet','PowerSavingMode','AdvancedEEE','ULPMode','EEELinkAdvertisement')
+$all = @(Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue | Where-Object { $kw -contains $_.RegistryKeyword }); ($all.Count -gt 0) -and -not ($all | Where-Object { ([string]($_.RegistryValue | Select-Object -First 1)) -ne '0' })"#),
+        tw("pt_telemetry_tasks_off", "Turn off Windows' background telemetry tasks", "Disables the scheduled tasks that collect app-compatibility and usage data (Compatibility Appraiser, ProgramDataUpdater, CEIP, disk diagnostics). The Appraiser in particular can chew CPU and disk for minutes.", "None you will notice. Windows can re-enable them after a big update.", Debloat, Mixed, Now, Low, PC_TUNING)
+            .ps(r#"$tasks = @('\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser','\Microsoft\Windows\Application Experience\ProgramDataUpdater','\Microsoft\Windows\Customer Experience Improvement Program\Consolidator','\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip','\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector')
+New-Item -Path HKCU:\Software\Pitcrew\Tasks -Force | Out-Null
+$done = 0
+foreach ($t in $tasks) {
+  $path = (Split-Path $t -Parent) + '\'; $name = Split-Path $t -Leaf
+  $task = Get-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction SilentlyContinue
+  if ($task -and $task.State -ne 'Disabled') { Set-ItemProperty HKCU:\Software\Pitcrew\Tasks -Name ($t -replace '[\\ ]','_') -Value $t; Disable-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction Stop | Out-Null; $done++ } }
+if ($done -eq 0) { throw 'Those tasks are already off or not present on this PC.' }"#,
+                r#"$k = Get-Item HKCU:\Software\Pitcrew\Tasks -ErrorAction SilentlyContinue
+if ($k) {
+  foreach ($n in $k.GetValueNames()) { $t = $k.GetValue($n); Enable-ScheduledTask -TaskPath ((Split-Path $t -Parent) + '\') -TaskName (Split-Path $t -Leaf) -ErrorAction SilentlyContinue | Out-Null }
+  Remove-Item HKCU:\Software\Pitcrew\Tasks -Recurse }"#,
+                r#"$p = @('Microsoft Compatibility Appraiser','ProgramDataUpdater','Consolidator','UsbCeip')
+$all = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $p -contains $_.TaskName }); ($all.Count -gt 0) -and -not ($all | Where-Object { $_.State -ne 'Disabled' })"#),
+        Tw { one_way: true, ..tw("pt_onedrive_remove", "Uninstall OneDrive", "Removes the OneDrive program and its Explorer entry. It runs in the background, syncing and starting with Windows.", "Cloud sync stops. Files already in your OneDrive folder stay where they are. Pitcrew can't reinstall it for you, but Microsoft's installer can.", Privacy, NotSpeed, Now, Medium, PC_TUNING)
+            .ps(r#"Get-Process OneDrive -ErrorAction SilentlyContinue | Stop-Process -Force
+$done = $false
+foreach ($d in 'SysWOW64','System32') { $e = Join-Path $env:windir "$d\OneDriveSetup.exe"; if (Test-Path $e) { Start-Process $e -ArgumentList '/uninstall' -Wait; $done = $true } }
+if (-not $done) { throw 'OneDrive setup was not found. It may already be removed.' }
+Remove-Item 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{018D5C66-4533-4307-9B53-224DE2ED1FE6}' -Recurse -ErrorAction SilentlyContinue"#, "", "") },
         tw("g_visual_fx", "Visual effects: best performance", "Turns off window animations, shadows and smooth fonts in Windows itself.", "Windows looks plainer. No effect on games; can help very weak PCs feel snappier.", Fps, Placebo, SignOut, Low, WINUTIL)
             .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects", "VisualFXSetting", "DWord", "2"),
     ]
@@ -431,7 +532,7 @@ pub fn winutil() -> Vec<Tw> {
 /// Built once; the UI reads it every frame.
 pub fn all_ref() -> &'static Vec<Tw> {
     static ALL: std::sync::OnceLock<Vec<Tw>> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| { let mut v = legacy(); v.extend(gaming()); v.extend(winutil()); v })
+    ALL.get_or_init(|| { let mut v = legacy(); v.extend(gaming()); v.extend(winutil()); let extra = derived(&v); v.extend(extra); v })
 }
 pub fn all() -> Vec<Tw> { all_ref().clone() }
 

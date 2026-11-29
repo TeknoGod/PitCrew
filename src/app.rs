@@ -154,6 +154,7 @@ pub struct App {
     sort_by_gain: bool,
     for_me: bool,
     welcome_step: u8,
+    quick_queue: Vec<String>,
 }
 
 impl App {
@@ -187,7 +188,7 @@ impl App {
             cat_busy: false, cat_filter: None, cat_search: String::new(), cat_note: None, cat_confirm: None,
             is_admin: if demo { Some(true) } else { None }, icons: HashMap::new(), icons_asked: 0, first_look: None, pick_game: None, logo: None,
             cat_inflight: None, pending_reboot: if demo { vec!["g_hags".into()] } else { load_pending() }, pending_game: vec![], pending_hidden: false, restart_confirm: false, lat_busy: false, lat: None,
-            gains: HashMap::new(), gains_at: None, sort_by_gain: true, for_me: false, welcome_step: 0,
+            gains: HashMap::new(), gains_at: None, sort_by_gain: true, for_me: false, welcome_step: 0, quick_queue: vec![],
         };
         app.start_scan();
         if !demo {
@@ -324,7 +325,8 @@ impl App {
                 Msg::Space(r) => { self.space_busy = false; match r { Ok((root, list)) => { self.space_input = root.display().to_string(); self.space_root = Some(root); self.space = Some(list); } Err(e) => self.space_err = Some(e) } }
                 Msg::MonGpu(g) => { self.mon_gpu_busy = false; self.mon_live.gpu = g; }
                 Msg::CatState(v) => self.cat_on = v,
-                Msg::CatDone(r) => { self.cat_busy = false; self.note_restart(r.is_ok()); self.cat_note = Some(match r { Ok(m) => m, Err(e) => format!("Couldn't do that: {e}") }); self.cat_applied = catalog::applied(); self.refresh_cat_state(); }
+                Msg::CatDone(r) => { self.cat_busy = false; self.note_restart(r.is_ok()); self.cat_note = Some(match r { Ok(m) => m, Err(e) => format!("Couldn't do that: {e}") }); self.cat_applied = catalog::applied(); self.refresh_cat_state();
+                    if !self.quick_queue.is_empty() { let next = self.quick_queue.remove(0); self.cat_apply(next, false); } }
                 Msg::Admin(a) => { self.is_admin = Some(a); if a { self.restart_stream(); } }
                 Msg::FirstLook(name, r) => self.first_look = Some((name, r)),
                 Msg::Latency(r) => { self.lat_busy = false; self.lat = Some(r); }
@@ -1432,6 +1434,38 @@ impl App {
         std::thread::spawn(move || { let r = game::investigate(&n, demo); let _ = tx.send(Msg::FirstLook(n, r)); ctx.request_repaint(); });
     }
 
+    /// Safe changes that are worth making on any PC, found without needing any history. Never needs a restart.
+    fn quick_fixes(&self) -> Vec<catalog::Tw> {
+        let cats = catalog::goal_cats(&self.watch_settings.goals);
+        catalog::all_ref().iter().filter(|t| t.auto && t.risk == Risk::Low && t.cat != Cat::Security && t.effect != catalog::Effect::Reboot && !t.needs_game_dir
+            && t.evidence != Evidence::Placebo && t.evidence != Evidence::NotSpeed
+            && (if cats.is_empty() { matches!(t.cat, Cat::Fps | Cat::Latency) } else { cats.contains(&t.cat) })
+            && !self.cat_on.contains(&t.id) && !self.cat_applied.contains(&t.id)).cloned().collect()
+    }
+
+    /// One button that fixes a PC Pitcrew has never seen before: no learning period, no earlier runs needed.
+    fn quick_fix_card(&mut self, ui: &mut egui::Ui) {
+        let list = self.quick_fixes();
+        let working = !self.quick_queue.is_empty() || (self.cat_busy && self.cat_inflight.is_some());
+        if list.is_empty() && !working { return; }
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Quick fix for this PC").size(16.0).strong());
+            ui.label(RichText::new("Works right away, with no history needed. Only safe changes that are not on yet, none need a restart, and each can be turned off again in Tweaks.").weak().small());
+            for t in list.iter().take(6) { ui.label(RichText::new(format!("  {}", t.name)).small()); }
+            if list.len() > 6 { ui.label(RichText::new(format!("  and {} more", list.len() - 6)).weak().small()); }
+            if self.is_admin == Some(false) { ui.label(RichText::new("Needs administrator rights.").color(warn()).small()); if ui.small_button("Restart as administrator").clicked() { util::relaunch_as_admin(); } }
+            else if working { ui.label(RichText::new(format!("Applying... {} left", self.quick_queue.len() + 1)).color(info()).small()); }
+            else if ui.add(egui::Button::new(RichText::new(format!("Fix {} thing{}", list.len(), if list.len() == 1 { "" } else { "s" })).strong())).clicked() {
+                let mut ids: Vec<String> = list.iter().map(|t| t.id.clone()).collect();
+                let first = ids.remove(0);
+                self.quick_queue = ids;
+                self.cat_apply(first, false);
+            }
+        });
+        ui.add_space(6.0);
+    }
+
     fn cat_apply(&mut self, id: String, revert: bool) {
         let Some(t) = catalog::find(&id) else { return };
         self.cat_inflight = Some((id.clone(), revert));
@@ -1501,12 +1535,14 @@ impl App {
         let running = self.watching.as_ref().map_or(false, |w| w.0 == picked);
         ui.add_space(6.0);
 
+        self.quick_fix_card(ui);
+
         // First look: fixes for a game Pitcrew has never seen, available on its first run
         if let Some((name, r)) = self.first_look.clone() {
             if name == picked {
                 let n = match &r { Ok(rep) => game::findings(rep, si).iter().filter(|x| x.severity >= Severity::Warn).count(), Err(_) => 0 };
                 let head = if n == 0 { format!("First look at {name}: nothing serious") } else { format!("First look at {name}: {n} thing{} to fix", if n == 1 { "" } else { "s" }) };
-                egui::CollapsingHeader::new(RichText::new(head).size(16.0).strong()).id_salt("firstlook").default_open(false).show(ui, |ui| {
+                egui::CollapsingHeader::new(RichText::new(head).size(16.0).strong()).id_salt("firstlook").default_open(n > 0).show(ui, |ui| {
                     match r {
                         Err(e) => { ui.label(RichText::new(e).color(warn())); }
                         Ok(rep) => {
