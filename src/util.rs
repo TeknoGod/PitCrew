@@ -33,7 +33,10 @@ pub fn parse_date(s: &str) -> Option<i64> {
 }
 
 /// Run a PowerShell script (fed through stdin, so no quoting problems). Windows only.
-pub fn run_ps(script: &str) -> Result<String, String> {
+pub fn run_ps(script: &str) -> Result<String, String> { run_ps_env(script, &[]) }
+
+/// Same, but values reach the script as environment variables ($env:NAME), never pasted into the script text.
+pub fn run_ps_env(script: &str, env: &[(&str, &str)]) -> Result<String, String> {
     if !cfg!(windows) {
         return Err("This action only works on Windows.".into());
     }
@@ -42,6 +45,7 @@ pub fn run_ps(script: &str) -> Result<String, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in env { cmd.env(k, v); }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

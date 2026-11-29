@@ -23,7 +23,7 @@ pub struct Rec {
     pub tweak: Option<&'static str>,
 }
 
-fn rec(id: &'static str, severity: Severity, confidence: Confidence, title: &str, detail: String) -> Rec {
+pub fn rec(id: &'static str, severity: Severity, confidence: Confidence, title: &str, detail: String) -> Rec {
     Rec { id, severity, confidence, title: title.into(), detail, tradeoff: None, guide: None, tweak: None }
 }
 

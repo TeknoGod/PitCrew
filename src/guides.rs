@@ -73,6 +73,38 @@ pub const GUIDES: &[Guide] = &[
             "Settings > Apps > Installed apps: sort by size and remove what you don't use.",
             "Move big games/media to another drive. WinDirStat or TreeSize Free show what's using the space.",
         ], link: None },
+    Guide { id: "memtest", title: "Test your RAM for errors",
+        summary: "Hardware errors and random crashes are often bad RAM, or RAM pushed past what it handles.",
+        steps: &[
+            "Save your work, then press Start, type 'Windows Memory Diagnostic' and run it. Choose 'Restart now and check for problems'.",
+            "Let it finish (10-30 minutes). Windows shows the result after sign-in; if you miss it, open Event Viewer > Windows Logs > System and look for 'MemoryDiagnostics-Results'.",
+            "Any error means a bad stick or an unstable setting. Turn XMP/EXPO off in the BIOS and test again. If it still errors, test one stick at a time.",
+            "For a longer, more thorough test use MemTest86 (free) from a USB stick.",
+        ], link: Some(("MemTest86", "https://www.memtest86.com/")) },
+    Guide { id: "disk_health", title: "Check a drive's health and back up",
+        summary: "Disk errors in the event log mean read/write failures. Back up first, then investigate.",
+        steps: &[
+            "Copy anything irreplaceable to another drive or cloud storage now.",
+            "Install CrystalDiskInfo and look at the Health Status. 'Caution' or 'Bad' means replace the drive.",
+            "Re-seat the SATA/power cables (or swap the cable). Cable faults cause the same errors as a dying drive.",
+            "Open a command prompt as administrator and run: chkdsk C: /scan (read-only). Only run /f if it reports problems.",
+            "If errors keep appearing after a new cable, replace the drive.",
+        ], link: Some(("CrystalDiskInfo", "https://crystalmark.info/en/software/crystaldiskinfo/")) },
+    Guide { id: "defender_exclusion", title: "Stop Defender scanning your game folder",
+        summary: "Real-time scanning of a game's files can slow loading. Only do this for a game you trust.",
+        steps: &[
+            "Open Windows Security > Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions.",
+            "Add an exclusion > Folder, and pick the game's install folder (not a whole drive, and never Downloads).",
+            "Reload the game and compare loading time.",
+            "Trade-off: files in that folder are no longer scanned. Remove the exclusion if you stop trusting the game or its mods.",
+        ], link: None },
+    Guide { id: "restart_clean", title: "Do a real restart (not shut down)",
+        summary: "Fast Startup makes 'Shut down' keep parts of Windows running, so odd slowdowns can survive for weeks.",
+        steps: &[
+            "Click Start > Power > Restart. A restart does a full reset; Shut down followed by power on may not.",
+            "Install pending Windows updates first (Settings > Windows Update), so the restart also finishes them.",
+            "Optional: Control Panel > Power Options > Choose what the power buttons do > turn off Fast Startup.",
+        ], link: None },
 ];
 
 pub fn find(id: &str) -> Option<&'static Guide> { GUIDES.iter().find(|g| g.id == id) }

@@ -1,4 +1,4 @@
-mod community; mod cpu; mod drivers; mod guides; mod install; mod model; mod rules; mod scan; mod tweaks; mod util;
+mod community; mod cpu; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util;
 mod app;
 
 fn text_report(demo: bool) {
@@ -24,6 +24,8 @@ fn text_report(demo: bool) {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let demo = args.iter().any(|a| a == "--demo");
+    let no_update_check = args.iter().any(|a| a == "--no-update-check");
+    updater::cleanup_old();
     if args.iter().any(|a| a == "--report") {
         text_report(demo);
         return Ok(());
@@ -32,5 +34,5 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1040.0, 700.0]).with_title("Pitcrew"),
         ..Default::default()
     };
-    eframe::run_native("Pitcrew", opts, Box::new(move |cc| Ok(Box::new(app::App::new(demo, cc.egui_ctx.clone())))))
+    eframe::run_native("Pitcrew", opts, Box::new(move |cc| Ok(Box::new(app::App::new(demo, no_update_check, cc.egui_ctx.clone())))))
 }

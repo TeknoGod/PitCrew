@@ -50,14 +50,14 @@ pub const DEMO_JSON: &str = r#"{
  "problems":[{"name":"PCI Simple Communications Controller","code":28}]
 }"#;
 
-fn s(v: &Value, k: &str) -> String {
+pub(crate) fn s(v: &Value, k: &str) -> String {
     match v.get(k) {
         Some(Value::String(x)) => x.trim().to_string(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
 }
-fn f(v: &Value, k: &str) -> f64 {
+pub(crate) fn f(v: &Value, k: &str) -> f64 {
     match v.get(k) {
         Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
         Some(Value::String(x)) => x.trim().parse().unwrap_or(0.0),
@@ -65,7 +65,7 @@ fn f(v: &Value, k: &str) -> f64 {
     }
 }
 /// PowerShell sometimes collapses one-element arrays into a bare object; accept both.
-fn items<'a>(v: &'a Value, k: &str) -> Vec<&'a Value> {
+pub(crate) fn items<'a>(v: &'a Value, k: &str) -> Vec<&'a Value> {
     match v.get(k) {
         Some(Value::Array(a)) => a.iter().collect(),
         Some(o @ Value::Object(_)) => vec![o],

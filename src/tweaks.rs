@@ -85,6 +85,52 @@ Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_mpo_off -ErrorAction Si
 'MPO restored to default. Reboot for it to take effect.'"#,
     },
     Tweak {
+        id: "game_dvr_off", name: "Turn off background game recording (Game DVR)",
+        description: "Stops Windows recording gameplay in the background, which costs a little GPU and disk time. Skip it if you use Xbox Game Bar clips. Takes effect next time a game starts.",
+        reversible: true,
+        apply: r#"
+$k='HKCU:\System\GameConfigStore'
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+$prev=(Get-ItemProperty $k -ErrorAction SilentlyContinue).GameDVR_Enabled
+$prev2=(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -ErrorAction SilentlyContinue).AppCaptureEnabled
+Set-ItemProperty HKCU:\Software\Pitcrew -Name dvr_prev -Value $(if($null -eq $prev){-1}else{[int]$prev})
+Set-ItemProperty HKCU:\Software\Pitcrew -Name dvr_prev2 -Value $(if($null -eq $prev2){-1}else{[int]$prev2})
+New-Item -Path $k -Force | Out-Null
+Set-ItemProperty $k -Name GameDVR_Enabled -Value 0 -Type DWord
+New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -Force | Out-Null
+Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -Name AppCaptureEnabled -Value 0 -Type DWord
+Set-ItemProperty HKCU:\Software\Pitcrew -Name applied_game_dvr_off -Value 1
+'Background game recording off.'"#,
+        revert: r#"
+$k='HKCU:\System\GameConfigStore'; $k2='HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'
+$p=(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue)
+if ($p.dvr_prev -eq -1 -or $null -eq $p.dvr_prev) { Remove-ItemProperty $k -Name GameDVR_Enabled -ErrorAction SilentlyContinue } else { Set-ItemProperty $k -Name GameDVR_Enabled -Value $p.dvr_prev -Type DWord }
+if ($p.dvr_prev2 -eq -1 -or $null -eq $p.dvr_prev2) { Remove-ItemProperty $k2 -Name AppCaptureEnabled -ErrorAction SilentlyContinue } else { Set-ItemProperty $k2 -Name AppCaptureEnabled -Value $p.dvr_prev2 -Type DWord }
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_game_dvr_off -ErrorAction SilentlyContinue
+'Background game recording restored.'"#,
+    },
+    Tweak {
+        id: "mouse_accel_off", name: "Turn off mouse acceleration (Enhance pointer precision)",
+        description: "Makes mouse movement 1:1 so aim and cursor feel consistent. This is about feel, not frame rate. Takes effect after you sign out and back in.",
+        reversible: true,
+        apply: r#"
+$k='HKCU:\Control Panel\Mouse'
+$c=Get-ItemProperty $k
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name mouse_prev -Value ('{0}|{1}|{2}' -f $c.MouseSpeed,$c.MouseThreshold1,$c.MouseThreshold2)
+Set-ItemProperty $k -Name MouseSpeed -Value '0'
+Set-ItemProperty $k -Name MouseThreshold1 -Value '0'
+Set-ItemProperty $k -Name MouseThreshold2 -Value '0'
+Set-ItemProperty HKCU:\Software\Pitcrew -Name applied_mouse_accel_off -Value 1
+'Mouse acceleration off. Sign out and back in to apply.'"#,
+        revert: r#"
+$k='HKCU:\Control Panel\Mouse'
+$p=(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).mouse_prev
+if ($p) { $a=$p -split '\|'; Set-ItemProperty $k -Name MouseSpeed -Value $a[0]; Set-ItemProperty $k -Name MouseThreshold1 -Value $a[1]; Set-ItemProperty $k -Name MouseThreshold2 -Value $a[2] }
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_mouse_accel_off -ErrorAction SilentlyContinue
+'Mouse settings restored. Sign out and back in to apply.'"#,
+    },
+    Tweak {
         id: "temp_clean", name: "Delete temp files older than 7 days",
         description: "Clears your user temp folder of files not touched for a week. Files in use are skipped. This CANNOT be undone (the files are deleted, not moved).",
         reversible: false,
