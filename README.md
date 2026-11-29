@@ -51,9 +51,10 @@ Or let GitHub build it: push to `main` and download `pitcrew-windows` from the A
 
 ## Releasing a new version
 
-1. Raise `version` in `Cargo.toml` (for example `0.3.0`) and push.
-2. Tag it: `git tag v0.3.0 && git push origin v0.3.0`.
-3. The workflow builds on Windows, checks the tag matches `Cargo.toml`, and publishes a release with `pitcrew.exe`.
+1. Raise `version` in `Cargo.toml` (for example `0.3.0`) and push to `main`.
+2. On GitHub open **Actions > Build Pitcrew > Run workflow**, tick **Publish a GitHub release**, and run it.
+   (Pushing a `v0.3.0` tag does the same thing.)
+3. The workflow builds and tests on Windows, then publishes release `v0.3.0` with `pitcrew.exe`.
 4. Copies of Pitcrew that are already installed offer the update on their next start.
 
 ## Adding to it
