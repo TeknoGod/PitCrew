@@ -28,10 +28,40 @@ jobs:
           $tag = "${{ github.ref_name }}".TrimStart('v')
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
           if ($tag -ne $ver) { throw "Tag v$tag does not match Cargo.toml version $ver. Bump the version first." }
+      - name: Fetch PresentMon (MIT) to bundle
+        continue-on-error: true   # if this fails Pitcrew still ships and downloads it (checksum-verified) on first use
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = gh api repos/GameTechDev/PresentMon/releases/latest | ConvertFrom-Json
+          $a = $rel.assets | Where-Object { $_.name -match '^PresentMon.*x64\.exe$' -and $_.name -notmatch 'Service|Capture|Setup|Installer' } | Select-Object -First 1
+          if (-not $a) { Write-Host ("Assets seen: " + ($rel.assets.name -join ', ')); throw 'no PresentMon console asset matched' }
+          New-Item -ItemType Directory -Force assets | Out-Null
+          Invoke-WebRequest $a.browser_download_url -OutFile assets/PresentMon.exe
+          $want = "$($a.digest)" -replace '^sha256:',''
+          if (-not $want) { Remove-Item assets/PresentMon.exe; throw 'release publishes no checksum' }
+          if ((Get-FileHash assets/PresentMon.exe -Algorithm SHA256).Hash -ne $want) { Remove-Item assets/PresentMon.exe; throw 'checksum mismatch' }
+          Write-Host "Bundling $($a.name)"
       - name: Test
         run: cargo test --release
       - name: Build
         run: cargo build --release
+      - name: Build installer
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$ver" installer\pitcrew.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed ($LASTEXITCODE)" }
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: pitcrew-installer
+          path: target/installer/*.exe
+          if-no-files-found: warn
       - name: Upload exe
         uses: actions/upload-artifact@v4
         with:
@@ -47,4 +77,5 @@ jobs:
           $tag = "v$ver"
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists. Raise the version in Cargo.toml first." }
-          gh release create $tag target/release/pitcrew.exe --target "${{ github.sha }}" --title "Pitcrew $tag" --generate-notes
+          $files = @("target/release/pitcrew.exe") + @(Get-ChildItem target/installer/*.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          gh release create $tag @files --target "${{ github.sha }}" --title "Pitcrew $tag" --generate-notes

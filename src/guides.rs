@@ -85,11 +85,11 @@ pub const GUIDES: &[Guide] = &[
         summary: "Disk errors in the event log mean read/write failures. Back up first, then investigate.",
         steps: &[
             "Copy anything irreplaceable to another drive or cloud storage now.",
-            "Install CrystalDiskInfo and look at the Health Status. 'Caution' or 'Bad' means replace the drive.",
+            "Open the Health tab in Pitcrew: it lists each drive's health status, wear, temperature and read errors. 'Warning' or 'Unhealthy' means back up and replace the drive.",
             "Re-seat the SATA/power cables (or swap the cable). Cable faults cause the same errors as a dying drive.",
             "Open a command prompt as administrator and run: chkdsk C: /scan (read-only). Only run /f if it reports problems.",
             "If errors keep appearing after a new cable, replace the drive.",
-        ], link: Some(("CrystalDiskInfo", "https://crystalmark.info/en/software/crystaldiskinfo/")) },
+        ], link: None },
     Guide { id: "defender_exclusion", title: "Stop Defender scanning your game folder",
         summary: "Real-time scanning of a game's files can slow loading. Only do this for a game you trust.",
         steps: &[

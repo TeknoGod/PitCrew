@@ -7,9 +7,13 @@ No "driver updater" junk, no fake scans, no upsell. Every finding says what it s
 
 ## Get it
 
-1. Go to the [Releases page](https://github.com/TeknoGod/PitCrew/releases) and download `pitcrew.exe`.
-2. Right-click it and choose **Run as administrator** (needed for tweaks, restore points and driver installs).
-3. Windows SmartScreen may warn about an unknown publisher, because the file isn't code-signed. Click *More info*, then *Run anyway*.
+**Installer (recommended).** Download `Pitcrew-Setup-<version>.exe` from the [Releases page](https://github.com/TeknoGod/PitCrew/releases) and run it. It installs to `C:\Users\<you>\AppData\Local\Programs\Pitcrew` by default (no admin needed, and Pitcrew can update itself there), or choose *all users* in the setup dialog for `C:\Program Files\Pitcrew`. You get a Start menu entry, an optional desktop shortcut and a normal uninstaller in *Settings > Apps*. There's an optional "always start as administrator" box, which tweaks, driver installs and frame capture need.
+
+**Portable.** Download `pitcrew.exe` instead and run it from anywhere; right-click and choose **Run as administrator** for the features that need it.
+
+Windows SmartScreen may warn about an unknown publisher, because the files aren't code-signed. Click *More info*, then *Run anyway*.
+
+Uninstalling removes the program but leaves your game history and settings in `%APPDATA%\Pitcrew`; delete that folder too if you want everything gone.
 
 Pitcrew checks GitHub for new releases when it starts and shows an **Update now** button. It only installs a download that comes from this repo's releases **and** matches the SHA-256 checksum GitHub published for it. Use `--no-update-check` to turn the check off.
 
@@ -23,7 +27,10 @@ Pitcrew checks GitHub for new releases when it starts and shows an **Update now*
 | **Game Doctor** | "It ran great before and now it lags." **Pitcrew watches for games automatically while it's open.** It measures how long each game takes to load, remembers it, and tells you when loading gets much slower than your own usual, with a list of what changed on the PC since the last normal session. You can also type any program's name for a full check: where it's installed (SSD or HDD?), disk, CPU, RAM and Defender activity, crashes. |
 | **Community fixes** | Fixes people found on GitHub and forums, matched to your GPU, with symptoms, risk and how to undo. Includes the MPO fix for flicker and alt-tab stutter (see [MPO-GPU-FIX](https://github.com/RedDot-3ND7355/MPO-GPU-FIX)). |
 | **Drivers** | Driver age per GPU, links to the official vendor pages, and one-click installs from Windows Update or approved vendor packages via winget. |
-| **Tools for your PC** | Utilities chosen for your hardware and your findings: vendor tools (NVIDIA App, Samsung Magician, SeaTools...), HWiNFO, CrystalDiskInfo, DDU for clean GPU reinstalls, and more. |
+| **Live monitor** | Built in: CPU, memory and GPU right now, with throttling warnings (NVIDIA cards via `nvidia-smi`). Doesn't show CPU temperature, because Windows doesn't expose it without a kernel driver, which Pitcrew won't install. |
+| **Disk space** | Built in, read-only: which folders use your space, click to drill down. Replaces WinDirStat/TreeSize for the "my drive is full" case. |
+| **Startup manager** | Built in: everything that starts with Windows, what each entry actually is (a program, leftover, or just an analytics ID), publisher and signature. Turn off the way Task Manager does, or remove with a backup you can restore. |
+| **Tools for your PC** | Only things Pitcrew can't do itself: vendor tools (NVIDIA App, Samsung Magician, SeaTools...), HWiNFO for temperatures, DDU for clean GPU reinstalls, and more. |
 | **Safe tweaks** | Small, single-purpose changes that can be reverted to your exact previous value (power plan, Game Mode, background game recording, mouse acceleration, transparency, MPO). Pitcrew reads the real state first, so anything already set (by you, Windows or another tool) is shown as **Already on** and is never offered again or touched. |
 | **Guides** | Step-by-step guides the findings link to: XMP/EXPO, SSD upgrade, clean driver install, Defender exclusion, RAM test and more. |
 
@@ -67,6 +74,10 @@ Pitcrew sits at a flat ~135 MB when idle (measured over a minute: no growth, con
 - **Driver installs use two routes only:** Windows Update (Microsoft-signed) and a short allowlist of vendor packages through winget, which verifies the installer's hash. Pitcrew never downloads an installer from an address it builds itself.
 - **No guessing dressed up as fact.** Event counts are facts from your logs. Causes are listed as possibilities, and findings carry a confidence level. If nothing on your PC explains a problem, it says so.
 - **Not a registry cleaner, not a "booster".** Things that sound impressive but do nothing are deliberately left out.
+
+## Bundled software
+
+The release build bundles [PresentMon](https://github.com/GameTechDev/PresentMon) (MIT, Intel) for deep capture, fetched from its official releases and checked against GitHub's published checksum during the build. Its licence text is in `THIRD-PARTY.txt`. If that fetch ever fails, Pitcrew downloads it the first time you use deep capture, with the same checksum check.
 
 ## Build it yourself
 

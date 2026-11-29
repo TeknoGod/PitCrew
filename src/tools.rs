@@ -31,12 +31,6 @@ pub fn recommend(si: &SystemInfo, h: Option<&Health>) -> Vec<Tool> {
             out.push(t("Windows Memory Diagnostic", "Built into Windows. Restarts the PC and tests the RAM for errors.",
                 "Your event log shows hardware errors, blue screens or unexpected shutdowns, and bad or unstable RAM is the cheapest thing to rule out.".into(), "mdsched.exe"));
         }
-        if h.disk_errors > 0 || h.disks.iter().any(|d| d.read_errors.map_or(false, |e| e > 0.0)) {
-            let mut x = t("CrystalDiskInfo", "Shows each drive's health status, temperature and error counters.",
-                "Windows logged disk errors or your drive reports read errors. This shows whether the drive itself is failing.".into(), "https://crystalmark.info/en/software/crystaldiskinfo/");
-            x.winget = Some(("CrystalDewWorld.CrystalDiskInfo", "CrystalDiskInfo"));
-            out.push(x);
-        }
     }
 
     // GPU
@@ -116,12 +110,6 @@ pub fn recommend(si: &SystemInfo, h: Option<&Health>) -> Vec<Tool> {
         format!("The way to see if your {} or graphics card is getting too hot or throttling, which causes sudden lag.", si.cpu_name), "https://www.hwinfo.com/download/");
     hw.winget = Some(("REALiX.HWiNFO", "HWiNFO"));
     out.push(hw);
-    if !out.iter().any(|o| o.name == "CrystalDiskInfo") {
-        let mut x = t("CrystalDiskInfo", "Shows each drive's health status, temperature and error counters.",
-            "Takes a minute and tells you whether a slow-loading drive is actually failing.".into(), "https://crystalmark.info/en/software/crystaldiskinfo/");
-        x.winget = Some(("CrystalDewWorld.CrystalDiskInfo", "CrystalDiskInfo"));
-        out.push(x);
-    }
     out.push(t("LatencyMon", "Finds drivers that cause audio crackle and micro-stutter (high DPC latency).",
         "Only worth running if you get crackling audio or short freezes that nothing else explains.".into(), "https://www.resplendence.com/latencymon"));
     out
@@ -141,12 +129,12 @@ mod tests {
         let h = from_json(DEMO_HEALTH).unwrap();
         let r = recommend(&si, Some(&h));
         let n = names(&r);
-        for want in ["NVIDIA App", "Display Driver Uninstaller (DDU)", "SeaTools", "HWiNFO", "CrystalDiskInfo"] {
+        for want in ["NVIDIA App", "Display Driver Uninstaller (DDU)", "SeaTools", "HWiNFO"] {
             assert!(n.contains(&want), "missing {want}: {n:?}");
         }
         assert!(!n.contains(&"Samsung Magician"));
         assert!(!n.contains(&"MPO-GPU-FIX (community)"), "GTX 1060 is outside the MPO range");
-        assert_eq!(n.iter().filter(|x| **x == "CrystalDiskInfo").count(), 1);
+        assert!(!n.contains(&"CrystalDiskInfo"), "drive health is built into the Health tab");
     }
     #[test]
     fn rtx_card_gets_mpo_tool() {

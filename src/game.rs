@@ -149,7 +149,7 @@ pub fn findings(r: &GameReport, si: &SystemInfo) -> Vec<Rec> {
     }
     if !r.drive.is_empty() && r.drive_media.is_empty() {
         out.push(rec("game_media_unknown", Info, High, &format!("Couldn't tell whether drive {}: is an SSD or a hard drive", r.drive),
-            "Windows didn't report the drive type, which is common with some USB, RAID and older drivers. Open CrystalDiskInfo (Tools tab) to see it. If it is a hard drive, slow loading is expected and an SSD fixes it.".into()));
+            "Windows didn't report the drive type, which is common with some USB, RAID and older drivers. Open the Health tab (drive health) to see it. If it is a hard drive, slow loading is expected and an SSD fixes it.".into()));
     }
     if r.drive_size_gb > 0.0 && (r.drive_free_gb < 15.0 || r.drive_free_gb / r.drive_size_gb < 0.10) {
         out.push(rec("game_drive_full", Warn, High, &format!("The game's drive is nearly full ({:.0} GB free of {:.0} GB)", r.drive_free_gb, r.drive_size_gb),

@@ -113,7 +113,7 @@ pub fn apply(u: &Update) -> Result<std::path::PathBuf, String> {
     let cur = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = cur.with_file_name("pitcrew.old.exe");
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&cur, &old).map_err(|e| format!("Couldn't replace the running program (is it in a protected folder?): {e}"))?;
+    std::fs::rename(&cur, &old).map_err(|e| format!("Couldn't replace the running program (if Pitcrew is installed in Program Files, start it with 'Run as administrator' once to update): {e}"))?;
     if let Err(e) = std::fs::write(&cur, &bytes) {
         let _ = std::fs::rename(&old, &cur); // put the old one back
         return Err(format!("Couldn't write the new version, the old one was restored: {e}"));

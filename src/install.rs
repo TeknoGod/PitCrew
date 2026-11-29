@@ -9,7 +9,6 @@ use crate::util::run_ps;
 pub const ALLOWED_WINGET: &[(&str, &str)] = &[
     ("Nvidia.NvidiaApp", "NVIDIA App"),
     ("Intel.IntelDriverAndSupportAssistant", "Intel Driver & Support Assistant"),
-    ("CrystalDewWorld.CrystalDiskInfo", "CrystalDiskInfo"),
     ("REALiX.HWiNFO", "HWiNFO"),
     ("Guru3D.Afterburner", "MSI Afterburner"),
 ];

@@ -249,8 +249,31 @@ pub fn capture_counters(game: &str, secs: u32) -> Result<Counters, String> {
 fn presentmon_dir() -> PathBuf { crate::watch::data_dir().join("tools") }
 
 /// Download PresentMon once (official release, checked against the SHA-256 GitHub publishes) and return its path.
+#[cfg(pm_bundled)]
+static BUNDLED_PRESENTMON: &[u8] = include_bytes!("../assets/PresentMon.exe");
+
+/// The copy that ships inside Pitcrew (MIT licensed, see THIRD-PARTY.txt): written out only if the one on disk differs.
+#[cfg(pm_bundled)]
+fn extract_bundled() -> Result<PathBuf, String> {
+    let dir = presentmon_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let exe = dir.join("PresentMon.exe");
+    let same = std::fs::read(&exe).map(|b| b == BUNDLED_PRESENTMON).unwrap_or(false);
+    if !same { std::fs::write(&exe, BUNDLED_PRESENTMON).map_err(|e| format!("could not unpack PresentMon: {e}"))?; }
+    let _ = std::fs::write(dir.join("THIRD-PARTY.txt"), include_str!("../THIRD-PARTY.txt"));
+    Ok(exe)
+}
+
 pub fn ensure_presentmon() -> Result<PathBuf, String> {
     if !cfg!(windows) { return Err("PresentMon only works on Windows.".into()); }
+    #[cfg(pm_bundled)]
+    { return extract_bundled(); }
+    #[cfg(not(pm_bundled))]
+    ensure_presentmon_download()
+}
+
+#[cfg(not(pm_bundled))]
+fn ensure_presentmon_download() -> Result<PathBuf, String> {
     let dir = presentmon_dir();
     let exe = dir.join("PresentMon.exe");
     let digest_file = dir.join("PresentMon.sha256");

@@ -1,4 +1,7 @@
 use crate::community;
+use crate::diskmap;
+use crate::monitor;
+use crate::startup;
 use crate::deep;
 use crate::drivers::{self, DriverItem, DriverStatus};
 use crate::game::{self, GameReport};
@@ -16,7 +19,9 @@ use crate::util;
 use eframe::egui::{self, Color32, RichText};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 enum Msg {
     Scanned(Result<SystemInfo, String>),
@@ -31,12 +36,17 @@ enum Msg {
     Watch(watch::Event),
     TweakState(Vec<String>),
     Deep(Result<(deep::DeepReport, deep::Verdict, Option<String>), String>),
+    Startup(Result<startup::Startup, String>),
+    StartupDone(Result<String, String>),
+    Space(Result<(PathBuf, Vec<diskmap::Entry>), String>),
+    MonGpu(Option<monitor::GpuLive>),
 }
 
 fn tab_from_name(n: Option<&str>) -> Tab {
     match n.unwrap_or("") {
         "recs" => Tab::Recs, "health" => Tab::Health, "game" => Tab::Game, "community" => Tab::Community, "drivers" => Tab::Drivers,
-        "tools" => Tab::Tools, "tweaks" => Tab::Tweaks, "guides" => Tab::Guides, _ => Tab::Overview,
+        "tools" => Tab::Tools, "tweaks" => Tab::Tweaks, "guides" => Tab::Guides,
+        "startup" => Tab::Startup, "space" => Tab::Space, "live" => Tab::Live, _ => Tab::Overview,
     }
 }
 
@@ -44,7 +54,7 @@ fn tab_from_name(n: Option<&str>) -> Tab {
 enum Install { WindowsUpdate, Winget(&'static str, &'static str) }
 
 #[derive(PartialEq, Clone, Copy)]
-enum Tab { Overview, Recs, Health, Game, Community, Drivers, Tools, Tweaks, Guides }
+enum Tab { Overview, Recs, Health, Game, Community, Drivers, Tools, Tweaks, Guides, Startup, Space, Live }
 
 pub struct App {
     demo: bool,
@@ -84,6 +94,22 @@ pub struct App {
     tweak_on: Vec<String>,
     deep_busy: bool,
     deep_result: Option<(deep::DeepReport, deep::Verdict, Option<String>)>,
+    startup: Option<startup::Startup>,
+    startup_busy: bool,
+    startup_note: Option<String>,
+    space_root: Option<PathBuf>,
+    space: Option<Vec<diskmap::Entry>>,
+    space_busy: bool,
+    space_err: Option<String>,
+    space_input: String,
+    space_prog: Arc<diskmap::Progress>,
+    mon_sys: Option<sysinfo::System>,
+    mon_live: monitor::Live,
+    mon_hist: monitor::History,
+    mon_last: Option<Instant>,
+    mon_gpu_last: Option<Instant>,
+    mon_gpu_busy: bool,
+    mon_step: usize,
 }
 
 impl App {
@@ -107,6 +133,9 @@ impl App {
             watching: None, last_session: if demo { Some(watch::demo_session()) } else { None },
             history: if demo { vec![] } else { watch::load_history(&watch::history_file()) }, notice: None, tweak_on: if demo { vec!["power_high".into()] } else { vec![] }, deep_busy: false,
             deep_result: if demo { let d = deep::demo(); let v = deep::diagnose(d.counters.as_ref(), d.frames.as_ref()); Some((d, v, Some("Average 52 -> 61 FPS (+17%), 1% low 29 -> 34 (+17%). Newly on since then: power_high.".into()))) } else { None },
+            startup: None, startup_busy: false, startup_note: None,
+            space_root: None, space: None, space_busy: false, space_err: None, space_input: default_root(), space_prog: Arc::new(diskmap::Progress::default()),
+            mon_sys: None, mon_live: monitor::Live::default(), mon_hist: monitor::History::default(), mon_last: None, mon_gpu_last: None, mon_gpu_busy: false, mon_step: 0,
         };
         app.start_scan();
         if !no_update_check { app.check_update(); }
@@ -230,6 +259,10 @@ impl App {
                     self.busy = false;
                     self.log.push(match r { Ok(m) => format!("OK  {m}"), Err(e) => format!("ERR {e}") });
                 }
+                Msg::Startup(r) => { self.startup_busy = false; match r { Ok(x) => self.startup = Some(x), Err(e) => self.startup_note = Some(e) } }
+                Msg::StartupDone(r) => { self.startup_note = Some(match r { Ok(m) => m, Err(e) => format!("Couldn't do that: {e}") }); self.load_startup(); }
+                Msg::Space(r) => { self.space_busy = false; match r { Ok((root, list)) => { self.space_input = root.display().to_string(); self.space_root = Some(root); self.space = Some(list); } Err(e) => self.space_err = Some(e) } }
+                Msg::MonGpu(g) => { self.mon_gpu_busy = false; self.mon_live.gpu = g; }
                 Msg::Applied(a) => self.applied = a,
                 Msg::TweakState(t) => self.tweak_on = t,
                 Msg::Deep(r) => {
@@ -450,8 +483,11 @@ impl eframe::App for App {
             self.nav(ui, Tab::Recs, "Recommendations", recs_n);
             self.nav(ui, Tab::Health, "Health", health_n);
             self.nav(ui, Tab::Game, "Game Doctor", 0);
+            self.nav(ui, Tab::Live, "Live monitor", 0);
+            self.nav(ui, Tab::Space, "Disk space", 0);
             nav_label(ui, "FIX");
             self.nav(ui, Tab::Tweaks, "Safe tweaks", 0);
+            self.nav(ui, Tab::Startup, "Startup manager", 0);
             self.nav(ui, Tab::Community, "Community fixes", 0);
             self.nav(ui, Tab::Drivers, "Drivers", 0);
             nav_label(ui, "LEARN");
@@ -486,6 +522,9 @@ impl eframe::App for App {
                 Tab::Tools => ("Tools for your PC".into(), "Picked for your hardware and for what the checks found.".into()),
                 Tab::Tweaks => ("Safe tweaks".into(), "Small, single-purpose changes. Every one can be reverted.".into()),
                 Tab::Guides => ("Guides".into(), "Step by step, in plain language.".into()),
+                Tab::Startup => ("Startup manager".into(), "What starts with Windows, what each entry really is, and a safe way to turn it off.".into()),
+                Tab::Space => ("Disk space".into(), "Which folders are using your space. Read-only: nothing is deleted.".into()),
+                Tab::Live => ("Live monitor".into(), "CPU, memory and GPU right now, with throttling warnings.".into()),
             };
             ui.label(RichText::new(title).size(26.0).strong());
             ui.label(RichText::new(sub).weak());
@@ -496,6 +535,9 @@ impl eframe::App for App {
                 Tab::Health => self.health_tab(ui, &si),
                 Tab::Game => self.game_tab(ui, &si),
                 Tab::Tools => self.tools_tab(ui, &si),
+                Tab::Startup => self.startup_tab(ui),
+                Tab::Space => self.space_tab(ui),
+                Tab::Live => self.live_tab(ui),
                 Tab::Community => self.community_tab(ui, &si),
                 Tab::Drivers => self.drivers_tab(ui),
                 Tab::Tweaks => self.tweaks_tab(ui),
@@ -996,5 +1038,219 @@ impl App {
             ui.separator();
             for l in self.log.iter().rev().take(4) { ui.label(RichText::new(l).monospace()); }
         }
+    }
+}
+
+fn default_root() -> String {
+    if cfg!(windows) { format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())) } else { "/".into() }
+}
+
+fn spark(ui: &mut egui::Ui, data: &std::collections::VecDeque<f32>, col: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, pal().bg);
+    if data.len() < 2 { return; }
+    let n = monitor::HISTORY as f32 - 1.0;
+    let off = monitor::HISTORY - data.len();
+    let pts: Vec<egui::Pos2> = data.iter().enumerate().map(|(i, v)| {
+        let x = rect.left() + rect.width() * (off + i) as f32 / n;
+        let y = rect.bottom() - 3.0 - (rect.height() - 6.0) * (v.clamp(0.0, 100.0) / 100.0);
+        egui::pos2(x, y)
+    }).collect();
+    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.8, col)));
+}
+
+impl App {
+    // ---------------- Startup manager ----------------
+    fn load_startup(&mut self) {
+        self.startup_busy = true;
+        let (tx, ctx, demo) = (self.tx.clone(), self.ctx.clone(), self.demo);
+        std::thread::spawn(move || { let _ = tx.send(Msg::Startup(startup::scan(demo))); ctx.request_repaint(); });
+    }
+
+    fn startup_action(&mut self, f: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        self.startup_busy = true;
+        let (tx, ctx, demo) = (self.tx.clone(), self.ctx.clone(), self.demo);
+        std::thread::spawn(move || {
+            let r = if demo { Err("this is demo data, so nothing was changed.".to_string()) } else { f() };
+            let _ = tx.send(Msg::StartupDone(r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn startup_tab(&mut self, ui: &mut egui::Ui) {
+        if self.startup.is_none() && !self.startup_busy { self.load_startup(); }
+        let Some(st) = self.startup.clone() else { ui.horizontal(|ui| { ui.spinner(); ui.label("Reading what starts with Windows..."); }); return; };
+        ui.label("Turning an entry off uses the same switch as Task Manager, so nothing is deleted and you can turn it back on. Removing an entry is only offered for ones that do nothing, and it is backed up first.");
+        if let Some(n) = &self.startup_note { ui.colored_label(info(), n); }
+        ui.add_space(6.0);
+        let mut order: Vec<(startup::Entry, startup::Verdict)> = st.entries.iter().map(|e| (e.clone(), startup::classify(e))).collect();
+        order.sort_by_key(|(e, v)| (matches!(v.kind, startup::Kind::Normal), !e.enabled, e.name.to_lowercase()));
+        let (mut todo_toggle, mut todo_remove): (Option<(String, String, bool)>, Option<(String, String)>) = (None, None);
+        for (e, v) in &order {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&e.name).strong());
+                    match v.kind {
+                        startup::Kind::NotACommand => chip(ui, "DATA, NOT A PROGRAM", info()),
+                        startup::Kind::Missing => chip(ui, "FILE MISSING", warn()),
+                        startup::Kind::Check => chip(ui, "CHECK THIS", bad()),
+                        startup::Kind::Normal => {}
+                    }
+                    if !e.enabled { chip(ui, "OFF", muted()); }
+                    ui.label(RichText::new(match e.scope.as_str() { "User" => "this user", "Machine" => "all users", _ => "all users (32-bit)" }).weak().small());
+                });
+                ui.label(RichText::new(&e.data).monospace().small().weak());
+                ui.label(&v.note);
+                ui.horizontal(|ui| {
+                    let can_toggle = v.kind != startup::Kind::NotACommand;
+                    if can_toggle {
+                        let label = if e.enabled { "Turn off" } else { "Turn on" };
+                        if ui.add_enabled(!self.startup_busy, egui::Button::new(label)).clicked() { todo_toggle = Some((e.scope.clone(), e.name.clone(), !e.enabled)); }
+                    }
+                    if v.kind != startup::Kind::Normal && ui.add_enabled(!self.startup_busy, egui::Button::new("Remove (backed up)")).clicked() { todo_remove = Some((e.scope.clone(), e.name.clone())); }
+                    if e.scope != "User" { ui.label(RichText::new("needs Run as administrator").weak().small()); }
+                });
+            });
+        }
+        if let Some((sc, nm, en)) = todo_toggle { self.startup_action(move || startup::set_enabled(&sc, &nm, en)); }
+        if let Some((sc, nm)) = todo_remove { self.startup_action(move || startup::remove(&sc, &nm)); }
+        if !st.removed.is_empty() {
+            ui.add_space(6.0);
+            ui.heading("Removed by Pitcrew");
+            let mut restore: Option<(String, String)> = None;
+            for r in &st.removed {
+                card(ui, |ui| { ui.horizontal(|ui| { ui.label(RichText::new(&r.name).strong()); ui.label(RichText::new(&r.data).monospace().small().weak());
+                    if ui.add_enabled(!self.startup_busy, egui::Button::new("Restore")).clicked() { restore = Some((r.scope.clone(), r.name.clone())); } }); });
+            }
+            if let Some((sc, nm)) = restore { self.startup_action(move || startup::restore(&sc, &nm)); }
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("Not listed here: programs that start from scheduled tasks, services or the Startup folder. Autoruns from Microsoft shows those too.").weak().small());
+    }
+
+    // ---------------- Disk space ----------------
+    fn start_space(&mut self, root: PathBuf) {
+        if self.space_busy { return; }
+        self.space_busy = true;
+        self.space_err = None;
+        let prog = Arc::new(diskmap::Progress::default());
+        self.space_prog = prog.clone();
+        let (tx, ctx, demo) = (self.tx.clone(), self.ctx.clone(), self.demo);
+        std::thread::spawn(move || {
+            let r = if demo { Ok(diskmap::demo()) } else { diskmap::scan(&root, &prog).map(|v| (root, v)) };
+            let _ = tx.send(Msg::Space(r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn space_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label("Pick a drive or folder and Pitcrew adds up what is inside each folder. Click a folder to look inside it. Sizes skip anything Windows denies without administrator rights, so the total can be a little under what Explorer shows.");
+        ui.add_space(4.0);
+        let mut go: Option<PathBuf> = None;
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.space_input).desired_width(360.0));
+            if ui.add_enabled(!self.space_busy, egui::Button::new("Scan")).clicked() { go = Some(PathBuf::from(self.space_input.trim())); }
+            if let Some(parent) = self.space_root.as_ref().and_then(|r| r.parent()).map(|p| p.to_path_buf()) {
+                if ui.add_enabled(!self.space_busy, egui::Button::new("Up one level")).clicked() { go = Some(parent); }
+            }
+            if self.space_busy {
+                ui.spinner();
+                ui.label(format!("{} files, {}", self.space_prog.files.load(Ordering::Relaxed), diskmap::human(self.space_prog.bytes.load(Ordering::Relaxed))));
+                if ui.button("Cancel").clicked() { self.space_prog.cancel.store(true, Ordering::Relaxed); }
+                self.ctx.request_repaint_after(Duration::from_millis(300));
+            }
+        });
+        if let Some(e) = &self.space_err { ui.colored_label(bad(), e); }
+        if self.space.is_none() && !self.space_busy && self.space_err.is_none() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Start with your Windows drive. A full scan of a big drive can take a minute or two; you can cancel any time.").weak());
+            if ui.button(format!("Scan {}", default_root())).clicked() { go = Some(PathBuf::from(default_root())); }
+        }
+        if let Some(list) = self.space.clone() {
+            let total: u64 = list.iter().map(|e| e.bytes).sum();
+            let max = list.first().map(|e| e.bytes).unwrap_or(1).max(1);
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{}  -  {} counted", self.space_root.as_ref().map(|p| p.display().to_string()).unwrap_or_default(), diskmap::human(total))).strong());
+            for e in list.iter().take(40) {
+                ui.horizontal(|ui| {
+                    ui.add(egui::ProgressBar::new(e.bytes as f32 / max as f32).desired_width(160.0).fill(if e.is_dir { accent() } else { muted() }));
+                    ui.label(RichText::new(format!("{:>9}", diskmap::human(e.bytes))).monospace());
+                    let name = e.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| e.path.display().to_string());
+                    if e.is_dir {
+                        if ui.add_enabled(!self.space_busy, egui::Link::new(name)).clicked() { go = Some(e.path.clone()); }
+                    } else { ui.label(name); }
+                    if ui.small_button("Show").on_hover_text("Open in the file manager").clicked() { util::open_target(&e.path.parent().unwrap_or(&e.path).to_string_lossy()); }
+                });
+            }
+            if list.len() > 40 { ui.label(RichText::new(format!("...and {} smaller items", list.len() - 40)).weak().small()); }
+        }
+        if let Some(p) = go { self.start_space(p); }
+    }
+
+    // ---------------- Live monitor ----------------
+    fn live_tick(&mut self) {
+        let due = self.mon_last.map_or(true, |t| t.elapsed() >= Duration::from_millis(1000));
+        if !due { return; }
+        self.mon_last = Some(Instant::now());
+        self.mon_step += 1;
+        if self.demo {
+            self.mon_live = monitor::demo_live(self.mon_step);
+        } else {
+            if self.mon_sys.is_none() { self.mon_sys = sysinfo::System::new().ok(); }
+            if let Some(sys) = self.mon_sys.as_mut() {
+                sys.refresh_cpu_usage();
+                sys.refresh_memory();
+                self.mon_live.cpu_pct = sys.global_cpu_usage();
+                self.mon_live.ram_total_mb = sys.total_memory() as f32 / 1_048_576.0;
+                self.mon_live.ram_used_mb = (sys.total_memory() - sys.available_memory()) as f32 / 1_048_576.0;
+            }
+            let gpu_due = self.mon_gpu_last.map_or(true, |t| t.elapsed() >= Duration::from_secs(2));
+            if gpu_due && !self.mon_gpu_busy {
+                self.mon_gpu_last = Some(Instant::now());
+                self.mon_gpu_busy = true;
+                let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                std::thread::spawn(move || { let _ = tx.send(Msg::MonGpu(monitor::read_nvidia())); ctx.request_repaint(); });
+            }
+        }
+        let l = self.mon_live.clone();
+        self.mon_hist.add(&l);
+    }
+
+    fn live_tab(&mut self, ui: &mut egui::Ui) {
+        self.live_tick();
+        self.ctx.request_repaint_after(Duration::from_millis(1000));
+        let l = self.mon_live.clone();
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("CPU  {:.0}%", l.cpu_pct)).strong());
+            spark(ui, &self.mon_hist.cpu, accent());
+            ui.label(RichText::new("This is the average over all cores. A game limited by one busy core can be slow while this looks low; Game Doctor's deep capture finds that.").weak().small());
+        });
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("Memory  {:.1} of {:.1} GB used", l.ram_used_mb / 1024.0, l.ram_total_mb / 1024.0)).strong());
+            spark(ui, &self.mon_hist.ram, info());
+        });
+        match &l.gpu {
+            Some(g) => card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("GPU  {:.0}%   {}", g.util_pct, g.name)).strong());
+                spark(ui, &self.mon_hist.gpu, good());
+                let mut bits = vec![];
+                if let Some(t) = g.temp_c { bits.push(format!("{t:.0} C")); }
+                if let Some(c) = g.clock_mhz { bits.push(format!("{c:.0} MHz")); }
+                if let Some(w) = g.power_w { bits.push(format!("{w:.0} W")); }
+                if g.vram_total_mb > 0.0 { bits.push(format!("video memory {:.1} of {:.1} GB", g.vram_used_mb / 1024.0, g.vram_total_mb / 1024.0)); }
+                ui.label(bits.join("   |   "));
+                for r in &g.throttle { ui.colored_label(warn(), r); }
+                if g.throttle.is_empty() { ui.label(RichText::new("No throttling reported.").weak().small()); }
+                if g.vram_total_mb > 0.0 && g.vram_used_mb / g.vram_total_mb > 0.92 { ui.colored_label(warn(), "Video memory is nearly full. Lower texture quality; spilling into system RAM causes stutter."); }
+            }),
+            None => card(ui, |ui| { ui.label(RichText::new("GPU").strong()); ui.label(RichText::new("No GPU readings. Pitcrew reads NVIDIA cards through nvidia-smi (installed with the NVIDIA driver). AMD and Intel GPU live stats aren't available to Pitcrew yet.").weak()); }),
+        };
+        ui.label(RichText::new("CPU temperature isn't shown: Windows doesn't give it to normal programs. Tools like HWiNFO read it with a kernel driver, which Pitcrew deliberately doesn't install.").weak().small());
+        ui.add_space(4.0);
+        ui.label(RichText::new("How to read it while a game runs: GPU near 100% means the graphics card is the limit (lower resolution or settings). GPU well under 100% with the game still slow points at the CPU, memory or the drive.").small());
     }
 }
