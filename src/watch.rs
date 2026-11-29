@@ -250,20 +250,44 @@ pub struct Shared { pub enabled: AtomicBool, pub extra: Mutex<Vec<String>> }
 
 fn now_unix() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
 
-struct Active { pid: Pid, name: String, path: String, start_unix: i64, started: Instant, last: Instant, samples: Vec<Sample> }
+struct Active { pid: Pid, name: String, path: String, start_unix: i64, started: Instant, last: Instant, samples: Vec<Sample>, ticks: u32 }
+
+/// A launcher or helper can match too. Switch to another process of the same game only when it holds clearly more memory.
+pub fn should_switch(current_mem: u64, candidate_mem: u64) -> bool { candidate_mem >= 100 * 1_048_576 && candidate_mem >= current_mem.saturating_mul(2) }
 
 fn find_game(sys: &mut System, extra: &[String]) -> Option<(Pid, String, String)> {
-    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet));
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet).with_memory());
+    let mut best: Option<(Pid, String, String, u64)> = None;
     for (pid, p) in sys.processes() {
         let Some(exe) = p.exe() else { continue };
         let path = exe.to_string_lossy().to_string();
         let name = p.name().to_string_lossy().to_string();
         let by_path = is_game_path(&path) && !is_helper(&name);
         if by_path || matches_watchlist(&name, extra) {
-            return Some((*pid, name.trim_end_matches(".exe").to_string(), path));
+            let mem = p.memory();
+            if best.as_ref().map_or(true, |b| mem > b.3) { best = Some((*pid, name.trim_end_matches(".exe").to_string(), path, mem)); }
         }
     }
-    None
+    best.map(|(p, n, path, _)| (p, n, path))
+}
+
+/// During a session: is there another process of the same game (same folder, or on the watch list) that is clearly the real one?
+fn better_process(sys: &mut System, cur: Pid, path: &str, extra: &[String]) -> Option<(Pid, String)> {
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet).with_memory());
+    let cur_mem = sys.process(cur).map(|p| p.memory()).unwrap_or(0);
+    let dir = std::path::Path::new(path).parent().map(|d| d.to_path_buf());
+    let mut best: Option<(Pid, String, u64)> = None;
+    for (pid, p) in sys.processes() {
+        if *pid == cur { continue; }
+        let Some(exe) = p.exe() else { continue };
+        let name = p.name().to_string_lossy().to_string();
+        if is_helper(&name) { continue; }
+        let same_family = exe.parent().map(|d| d.to_path_buf()) == dir || matches_watchlist(&name, extra);
+        if same_family && should_switch(cur_mem, p.memory()) && best.as_ref().map_or(true, |b| p.memory() > b.2) {
+            best = Some((*pid, exe.to_string_lossy().to_string(), p.memory()));
+        }
+    }
+    best.map(|(p, path, _)| (p, path))
 }
 
 /// Most samples kept for one session. The loading phase (first 5 minutes) is always kept at full
@@ -300,7 +324,7 @@ pub fn spawn(shared: Arc<Shared>, emit: Box<dyn Fn(Event) + Send>) {
                     if let Some((pid, name, path)) = find_game(&mut sys, &extra) {
                         emit(Event::Started { name: name.clone(), path: path.clone() });
                         let now = Instant::now();
-                        cur = Some(Active { pid, name, path, start_unix: now_unix(), started: now, last: now, samples: vec![] });
+                        cur = Some(Active { pid, name, path, start_unix: now_unix(), started: now, last: now, samples: vec![], ticks: 0 });
                         std::thread::sleep(Duration::from_secs(2));
                     } else {
                         std::thread::sleep(Duration::from_secs(5));
@@ -308,6 +332,11 @@ pub fn spawn(shared: Arc<Shared>, emit: Box<dyn Fn(Event) + Send>) {
                 }
                 Some(mut a) => {
                     let kind = ProcessRefreshKind::nothing().with_cpu().with_memory().with_disk_usage();
+                    a.ticks += 1;
+                    if a.ticks % 10 == 5 {
+                        let extra = shared.extra.lock().map(|e| e.clone()).unwrap_or_default();
+                        if let Some((pid, path)) = better_process(&mut sys, a.pid, &a.path, &extra) { a.pid = pid; a.path = path; }
+                    }
                     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[a.pid]), true, kind);
                     sys.refresh_memory();
                     sys.refresh_cpu_usage();
@@ -478,5 +507,13 @@ mod tests {
         assert!(!verdict.recs.is_empty());
         assert_eq!(load_history(&home.join(".pitcrew").join("sessions.json")).len(), 1);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn switches_to_the_real_game_process_only_when_clearly_bigger() {
+        let mb = 1_048_576u64;
+        assert!(should_switch(40 * mb, 900 * mb), "a launcher stub vs the real client");
+        assert!(!should_switch(800 * mb, 900 * mb), "similar sizes: stay put");
+        assert!(!should_switch(0, 50 * mb), "tiny helper is never the game");
     }
 }

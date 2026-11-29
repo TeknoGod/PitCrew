@@ -31,6 +31,8 @@ pub struct Counters {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameStats {
+    /// Which program the frames were measured from (empty when unknown).
+    pub app: String,
     pub frames: usize,
     pub avg_fps: f64,
     pub low1_fps: f64,
@@ -78,10 +80,34 @@ pub fn frame_stats(frame_ms: &[f64], cpu_busy: &[f64], gpu_busy: &[f64]) -> Opti
     let median = sorted[sorted.len() / 2];
     let stutters = ft.iter().filter(|&&x| x > median * 2.5 && x > 25.0).count();
     let opt = |v: &[f64]| { let v: Vec<f64> = v.iter().copied().filter(|x| x.is_finite() && *x >= 0.0).collect(); if v.is_empty() { None } else { Some(mean(&v)) } };
-    Some(FrameStats {
+    Some(FrameStats { app: String::new(),
         frames: ft.len(), avg_fps: 1000.0 / avg_ms, low1_fps: low_fps(&sorted, 0.01), low01_fps: low_fps(&sorted, 0.001),
         worst_ms: sorted[0], stutters, avg_ms, cpu_busy_ms: opt(cpu_busy), gpu_busy_ms: opt(gpu_busy),
     })
+}
+
+const NOT_GAMES: &[&str] = &["dwm.exe", "explorer.exe", "shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe", "textinputhost.exe", "applicationframehost.exe", "lockapp.exe", "msedgewebview2.exe"];
+
+/// PresentMon is run for every program at once, so a game whose process name Pitcrew guessed wrong is still found:
+/// prefer a program whose name contains the game's name, otherwise the program that drew the most frames (not the desktop).
+pub fn parse_for_game(text: &str, game: &str) -> Result<FrameStats, String> {
+    let mut lines = text.lines();
+    let head = lines.next().ok_or("PresentMon wrote an empty file")?;
+    let header: Vec<String> = head.split(',').map(|h| h.trim().trim_matches('"').to_lowercase()).collect();
+    let Some(app_col) = header.iter().position(|h| h == "application" || h == "processname") else { return parse_presentmon_csv(text); };
+    let mut groups: std::collections::HashMap<String, Vec<&str>> = std::collections::HashMap::new();
+    for l in lines {
+        if let Some(a) = l.split(',').nth(app_col) { groups.entry(a.trim().trim_matches('"').to_string()).or_default().push(l); }
+    }
+    let want = game.to_lowercase().trim_end_matches(".exe").to_string();
+    let by_name = groups.keys().filter(|k| !want.is_empty() && k.to_lowercase().contains(&want)).max_by_key(|k| groups[*k].len()).cloned();
+    let chosen = by_name.or_else(|| groups.keys().filter(|k| !NOT_GAMES.contains(&k.to_lowercase().as_str())).max_by_key(|k| groups[*k].len()).cloned());
+    let Some(app) = chosen else { return Err("PresentMon recorded no programs drawing frames.".into()); };
+    let mut sub = String::from(head);
+    for l in &groups[&app] { sub.push('\n'); sub.push_str(l); }
+    let mut st = parse_presentmon_csv(&sub)?;
+    st.app = app;
+    Ok(st)
 }
 
 /// Parse a PresentMon CSV (versions 1.x and 2.x use different column names).
@@ -143,6 +169,14 @@ pub fn diagnose(c: Option<&Counters>, fr: Option<&FrameStats>) -> Verdict {
         if c.main_thread_pct >= 90.0 {
             return v(Kind::CpuThread, "One CPU thread is the limit", ev,
                 &["The game's main thread is maxed out, so more cores won't help; single-core speed does.", "Lower view distance, crowd and NPC counts.", "Close background programs so nothing competes for that core."]);
+        }
+        if c.cores < 0.15 && c.gpu_pct < 10.0 {
+            return v(Kind::Unclear, "The game looked idle during the capture", ev,
+                &["It used almost no CPU or GPU, so it was probably at a launcher, minimised or sitting at a menu.", "Click into the game and play normally (ideally in the spot that lags) for the whole capture, then capture again.", "If the game really was in the foreground, Pitcrew may have measured a helper process instead of the game itself."]);
+        }
+        if fr.is_none() && c.gpu_pct < 60.0 && c.main_thread_pct < 70.0 && c.disk_busy_pct < 60.0 {
+            return v(Kind::Unclear, "Nothing was maxed out, but this is only half the picture", ev,
+                &["The GPU, CPU, disk and memory had room to spare during the capture.", "Without frame times I can't see whether the game was actually running slowly, so I can't say it's outside the PC.", "Run the capture again and make sure frame times come through (run Pitcrew as administrator, game in the foreground)."]);
         }
         if c.gpu_pct < 60.0 && c.main_thread_pct < 70.0 && c.disk_busy_pct < 60.0 {
             return v(Kind::NotThePc, "Nothing on this PC is the limit", ev,
@@ -305,18 +339,27 @@ pub fn capture_frames(game: &str, secs: u32) -> Result<FrameStats, String> {
     let csv = presentmon_dir().join("capture.csv");
     let _ = std::fs::remove_file(&csv);
     let mut cmd = std::process::Command::new(&exe);
-    cmd.args(["--process_name", &format!("{game}.exe"), "--output_file"]).arg(&csv)
+    cmd.args(["--output_file"]).arg(&csv)
         .args(["--timed", &secs.to_string(), "--terminate_after_timed", "--no_console_stats", "--stop_existing_session"])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
     let out = cmd.output().map_err(|e| format!("could not start PresentMon: {e}"))?;
-    let text = std::fs::read_to_string(&csv).map_err(|_| {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let o = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        format!("PresentMon didn't produce a capture (it needs 'Run as administrator'). {}", if err.is_empty() { o } else { err })
-    })?;
-    parse_presentmon_csv(&text)
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let said = if err.is_empty() { o } else { err };
+    let text = std::fs::read_to_string(&csv).map_err(|_| capture_failure(&said))?;
+    parse_for_game(&text, game).map_err(|e| if said.to_lowercase().contains("lost") { format!("{e} {}", capture_failure(&said)) } else { e })
+}
+
+/// Why a capture may have come back empty, from what PresentMon itself printed.
+pub fn capture_failure(said: &str) -> String {
+    let mut m = String::from("PresentMon didn't produce a capture. Common reasons: Pitcrew isn't running as administrator, or the game wasn't drawing frames in the foreground during the capture.");
+    if said.to_lowercase().contains("lost") {
+        m.push_str(" PresentMon also reported lost trace events: Windows dropped data because the system or another tool was holding the same trace session. Close overlays and other monitoring or capture tools (Afterburner/RTSS, Xbox Game Bar, other PresentMon-based tools) and try again. Some anti-cheat software can interfere too.");
+    }
+    if !said.is_empty() { m.push_str(&format!(" PresentMon said: {}", said.lines().last().unwrap_or(""))); }
+    m
 }
 
 /// Capture the counters and (optionally) frame times at the same time.
@@ -338,7 +381,7 @@ pub fn demo() -> DeepReport {
     DeepReport {
         game: "MapleStory".into(), when_unix: 1_764_400_000, tweaks_on: vec!["game_mode".into(), "power_high".into()], frame_note: None,
         counters: Some(Counters { samples: 30, gpu_pct: 38.0, gpu_pct_peak: 52.0, vram_mb: 1180.0, main_thread_pct: 96.0, cores: 1.2, disk_busy_pct: 22.0, disk_queue: 0.4, pages_in_per_s: 12.0, free_ram_mb: 2100.0 }),
-        frames: Some(FrameStats { frames: 1820, avg_fps: 61.0, low1_fps: 34.0, low01_fps: 21.0, worst_ms: 96.0, stutters: 9, avg_ms: 16.4, cpu_busy_ms: Some(15.9), gpu_busy_ms: Some(6.1) }),
+        frames: Some(FrameStats { app: "MapleStory.exe".into(), frames: 1820, avg_fps: 61.0, low1_fps: 34.0, low01_fps: 21.0, worst_ms: 96.0, stutters: 9, avg_ms: 16.4, cpu_busy_ms: Some(15.9), gpu_busy_ms: Some(6.1) }),
     }
 }
 
@@ -399,7 +442,7 @@ mod tests {
         assert_eq!(diagnose(Some(&counters(20.0, 40.0, 95.0, 4000.0, 0.0)), None).kind, Kind::Disk);
         assert_eq!(diagnose(Some(&counters(30.0, 40.0, 10.0, 400.0, 0.0)), None).kind, Kind::Memory);
         assert_eq!(diagnose(Some(&counters(30.0, 40.0, 10.0, 4000.0, 500.0)), None).kind, Kind::Memory);
-        assert_eq!(diagnose(Some(&counters(30.0, 40.0, 10.0, 4000.0, 0.0)), None).kind, Kind::NotThePc);
+        assert_eq!(diagnose(Some(&counters(30.0, 40.0, 10.0, 4000.0, 0.0)), None).kind, Kind::Unclear, "no frame times: only half the picture");
         assert_eq!(diagnose(Some(&counters(75.0, 80.0, 30.0, 4000.0, 0.0)), None).kind, Kind::Unclear);
     }
     #[test]
@@ -445,5 +488,26 @@ mod tests {
         assert_eq!(back[0].avg_fps, Some(61.0));
         assert_eq!(back[0].tweaks_on, vec!["game_mode", "power_high"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_the_game_even_when_its_process_name_was_guessed_wrong() {
+        let mut csv = String::from("Application,FrameTime\n");
+        for _ in 0..40 { csv.push_str("dwm.exe,16.7\n"); }
+        for _ in 0..10 { csv.push_str("MSEdge.exe,10\n"); }
+        for i in 0..120 { csv.push_str(&format!("MapleStoryClient.exe,{}\n", 16 + i % 3)); }
+        let csv = csv.as_str();
+        // by name
+        let by_name = parse_for_game(csv, "MapleStory").unwrap();
+        assert_eq!(by_name.app, "MapleStoryClient.exe");
+        // by most frames (name unknown), skipping the desktop compositor
+        let by_count = parse_for_game(csv, "SomethingElse").unwrap();
+        assert_eq!(by_count.app, "MapleStoryClient.exe");
+    }
+    #[test]
+    fn idle_game_is_called_out_and_lost_events_are_explained() {
+        let idle = Counters { samples: 30, gpu_pct: 3.0, gpu_pct_peak: 5.0, vram_mb: 100.0, main_thread_pct: 8.0, cores: 0.05, disk_busy_pct: 0.0, disk_queue: 0.0, pages_in_per_s: 0.0, free_ram_mb: 9000.0 };
+        assert!(diagnose(Some(&idle), None).headline.contains("idle"));
+        assert!(capture_failure("warning: 496890 ETW events were lost.").contains("lost trace events"));
     }
 }

@@ -962,6 +962,7 @@ impl App {
                 if let Some(fr) = &rep.frames {
                     ui.add_space(6.0);
                     ui.label(RichText::new("Frame times").strong());
+                    if !fr.app.is_empty() { ui.label(RichText::new(format!("Measured from {}. If that isn't your game, tell me its name in Game Doctor's extra-games box.", fr.app)).weak().small()); }
                     ui.label(format!("{:.0} FPS average, {:.0} FPS 1% low, {:.0} FPS 0.1% low. Worst frame {:.0} ms. {} stutter{} (frames more than 2.5x the usual) in {} frames.",
                         fr.avg_fps, fr.low1_fps, fr.low01_fps, fr.worst_ms, fr.stutters, if fr.stutters == 1 { "" } else { "s" }, fr.frames));
                 } else if let Some(n) = &rep.frame_note { ui.add_space(4.0); ui.label(RichText::new(format!("No frame times: {n}")).color(warn())); }
