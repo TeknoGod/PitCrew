@@ -1,0 +1,606 @@
+[
+ {
+  "id": "wu_activity",
+  "name": "Activity History - Disable",
+  "what": "Stops Windows from publishing or uploading user activities while preserving clipboard history.",
+  "cost": "No speed effect; stops activity history being published.",
+  "cat": "privacy",
+  "evidence": "none",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+    "name": "EnableActivityFeed",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+    "name": "PublishUserActivities",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+    "name": "UploadUserActivities",
+    "kind": "DWord",
+    "value": "0"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/activity"
+ },
+ {
+  "id": "wu_location",
+  "name": "Location Tracking - Disable",
+  "what": "Disables Location Tracking.",
+  "cost": "Breaks location-based features (weather, Find my device).",
+  "cat": "privacy",
+  "evidence": "none",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location",
+    "name": "Value",
+    "kind": "String",
+    "value": "Deny"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Sensor\\Overrides\\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}",
+    "name": "SensorPermissionState",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SYSTEM\\Maps",
+    "name": "AutoUpdateEnabled",
+    "kind": "DWord",
+    "value": "0"
+   }
+  ],
+  "svc": [
+   {
+    "name": "lfsvc",
+    "start": "Disabled"
+   }
+  ],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/location"
+ },
+ {
+  "id": "wu_services",
+  "name": "Services - Set to Manual",
+  "what": "Sets some services to Manual startup.",
+  "cost": "Sets a few services to manual/disabled. Published tests find no FPS effect.",
+  "cat": "debloat",
+  "evidence": "placebo",
+  "effect": "reboot",
+  "risk": "medium",
+  "reg": [],
+  "svc": [
+   {
+    "name": "CscService",
+    "start": "Disabled"
+   },
+   {
+    "name": "DiagTrack",
+    "start": "Disabled"
+   },
+   {
+    "name": "MapsBroker",
+    "start": "Manual"
+   },
+   {
+    "name": "StorSvc",
+    "start": "Manual"
+   },
+   {
+    "name": "SharedAccess",
+    "start": "Disabled"
+   }
+  ],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/services"
+ },
+ {
+  "id": "wu_consumerfeatures",
+  "name": "ConsumerFeatures - Disable",
+  "what": "Stops promoted app installs and reduces app suggestions from Microsoft Store content.",
+  "cost": "Stops Windows auto-installing suggested Store apps.",
+  "cat": "debloat",
+  "evidence": "none",
+  "effect": "reboot",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\CloudContent",
+    "name": "DisableWindowsConsumerFeatures",
+    "kind": "DWord",
+    "value": "1"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/consumerfeatures"
+ },
+ {
+  "id": "wu_telemetry",
+  "name": "Telemetry - Disable",
+  "what": "Disables Microsoft Telemetry.",
+  "cost": "Benchmarks show FPS within noise; this is a privacy choice. Home editions still send basic data.",
+  "cat": "privacy",
+  "evidence": "placebo",
+  "effect": "reboot",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+    "name": "Enabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Privacy",
+    "name": "TailoredExperiencesWithDiagnosticDataEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Speech_OneCore\\Settings\\OnlineSpeechPrivacy",
+    "name": "HasAccepted",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Input\\TIPC",
+    "name": "Enabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+    "name": "RestrictImplicitInkCollection",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\InputPersonalization",
+    "name": "RestrictImplicitTextCollection",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\InputPersonalization\\TrainedDataStore",
+    "name": "HarvestContacts",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Personalization\\Settings",
+    "name": "AcceptedPrivacyPolicy",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\DataCollection",
+    "name": "AllowTelemetry",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+    "name": "Start_TrackProgs",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+    "name": "PublishUserActivities",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+    "name": "NumberOfSIUFInPeriod",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Siuf\\Rules",
+    "name": "PeriodInNanoSeconds",
+    "kind": "QWord",
+    "value": "<RemoveEntry>"
+   }
+  ],
+  "svc": [
+   {
+    "name": "diagtrack",
+    "start": "Disabled"
+   },
+   {
+    "name": "WerSvc",
+    "start": "Disabled"
+   }
+  ],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/telemetry"
+ },
+ {
+  "id": "wu_deliveryoptimization",
+  "name": "Delivery Optimization - Disable",
+  "what": "Stops Windows from using your bandwidth to upload updates to other PCs on the internet or local network.",
+  "cost": "Stops Windows sharing updates with other PCs over your connection. Can help a slow upload during play.",
+  "cat": "latency",
+  "evidence": "mixed",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\DeliveryOptimization",
+    "name": "DODownloadMode",
+    "kind": "DWord",
+    "value": "0"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/deliveryoptimization"
+ },
+ {
+  "id": "wu_bravedebloat",
+  "name": "Brave Browser - Debloat",
+  "what": "Disables various annoyances like Brave Rewards, Leo AI, Crypto Wallet and VPN.",
+  "cost": "Brave browser features only.",
+  "cat": "debloat",
+  "evidence": "none",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveRewardsDisabled",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveWalletDisabled",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveVPNDisabled",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveAIChatEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveStatsPingEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveNewsDisabled",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveTalkDisabled",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "TorDisabled",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "BraveP3AEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "UrlKeyedAnonymizedDataCollectionEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "SafeBrowsingExtendedReportingEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
+    "name": "MetricsReportingEnabled",
+    "kind": "DWord",
+    "value": "0"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/bravedebloat"
+ },
+ {
+  "id": "wu_edgedebloat",
+  "name": "Microsoft Edge - Debloat",
+  "what": "Disables various telemetry options, popups, and other annoyances in Edge.",
+  "cost": "Edge browser features only; Edge shows \"managed by your organization\" afterwards.",
+  "cat": "debloat",
+  "evidence": "none",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\EdgeUpdate",
+    "name": "CreateDesktopShortcutDefault",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "PersonalizationReportingEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallBlocklist",
+    "name": "1",
+    "kind": "String",
+    "value": "ofefcgjbeghpigppfmkologfjadafddi"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "ShowRecommendationsEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "HideFirstRunExperience",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "UserFeedbackAllowed",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "ConfigureDoNotTrack",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "AlternateErrorPagesEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "EdgeCollectionsEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "EdgeShoppingAssistantEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "MicrosoftEdgeInsiderPromotionEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "ShowMicrosoftRewards",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "WebWidgetAllowed",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "DiagnosticData",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "EdgeAssetDeliveryServiceEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "WalletDonationEnabled",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "name": "DefaultBrowserSettingsCampaignEnabled",
+    "kind": "DWord",
+    "value": "0"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/edgedebloat"
+ },
+ {
+  "id": "wu_removehomeandgallery",
+  "name": "File Explorer Home and Gallery - Disable",
+  "what": "Removes the Home and Gallery from Explorer and sets This PC as default.",
+  "cost": "File Explorer layout only.",
+  "cat": "debloat",
+  "evidence": "none",
+  "effect": "signout",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKCU:\\Software\\Classes\\CLSID\\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+    "name": "System.IsPinnedToNameSpaceTree",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Classes\\CLSID\\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+    "name": "System.IsPinnedToNameSpaceTree",
+    "kind": "DWord",
+    "value": "0"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+    "name": "LaunchTo",
+    "kind": "DWord",
+    "value": "1"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/removehomeandgallery"
+ },
+ {
+  "id": "wu_storage",
+  "name": "Storage Sense - Disable",
+  "what": "Storage Sense deletes temp files automatically.",
+  "cost": "Storage Sense stops cleaning automatically; you clean up yourself.",
+  "cat": "debloat",
+  "evidence": "none",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\StorageSense\\Parameters\\StoragePolicy",
+    "name": "01",
+    "kind": "DWord",
+    "value": "0"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/storage"
+ },
+ {
+  "id": "wu_wpbt",
+  "name": "Windows Platform Binary Table (WPBT) - Disable",
+  "what": "If enabled, WPBT allows your computer vendor to execute programs at boot time, such as anti-theft software, software drivers, as well as force install software without user consent. Poses potential security risk.",
+  "cost": "Stops firmware-injected programs (some OEM tools) from running. No speed effect.",
+  "cat": "security",
+  "evidence": "none",
+  "effect": "reboot",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+    "name": "DisableWpbtExecution",
+    "kind": "DWord",
+    "value": "1"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/wpbt"
+ },
+ {
+  "id": "wu_preventdevicemetadatafromnetwork",
+  "name": "Prevent Device Companion Apps",
+  "what": "Prevents additional software from being installed when plugging in devices (e.g. Ads when plugging in a monitor). Poses potential security risk.",
+  "cost": "Stops Windows downloading device companion apps.",
+  "cat": "debloat",
+  "evidence": "none",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Device Metadata",
+    "name": "PreventDeviceMetadataFromNetwork",
+    "kind": "DWord",
+    "value": "1"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/essential-tweaks/preventdevicemetadatafromnetwork"
+ },
+ {
+  "id": "wu_disablenotifications",
+  "name": "System Tray Notifications & Calendar - Disable",
+  "what": "Disables all Notifications INCLUDING Calendar.",
+  "cost": "Hides the notification centre and calendar flyout.",
+  "cat": "debloat",
+  "evidence": "none",
+  "effect": "signout",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKCU:\\Software\\Policies\\Microsoft\\Windows\\Explorer",
+    "name": "DisableNotificationCenter",
+    "kind": "DWord",
+    "value": "1"
+   },
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications",
+    "name": "ToastEnabled",
+    "kind": "DWord",
+    "value": "0"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/disablenotifications"
+ },
+ {
+  "id": "wu_ipv46",
+  "name": "IPv6 - Set IPv4 as Preferred",
+  "what": "Setting the IPv4 preference can have latency and security benefits on private networks where IPv6 is not configured.",
+  "cost": "Prefers IPv4 over IPv6. No measured effect on game latency.",
+  "cat": "latency",
+  "evidence": "placebo",
+  "effect": "reboot",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters",
+    "name": "DisabledComponents",
+    "kind": "DWord",
+    "value": "32"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/ipv46"
+ },
+ {
+  "id": "wu_disablebgapps",
+  "name": "Background Apps - Disable",
+  "what": "Disables all Microsoft Store apps from running in the background, which has to be done individually since Windows 11.",
+  "cost": "Store apps can no longer run in the background (notifications from them stop).",
+  "cat": "fps",
+  "evidence": "mixed",
+  "effect": "now",
+  "risk": "low",
+  "reg": [
+   {
+    "path": "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\BackgroundAccessApplications",
+    "name": "GlobalUserDisabled",
+    "kind": "DWord",
+    "value": "1"
+   }
+  ],
+  "svc": [],
+  "link": "https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/disablebgapps"
+ }
+]

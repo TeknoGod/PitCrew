@@ -145,7 +145,8 @@ if(-not (Test-Path -LiteralPath $ap)){{ New-Item -Path $ap -Force | Out-Null }}
 $b=New-Object byte[] 12
 if($env:PC_ENABLE -eq '0'){{ $b[0]=3; [BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc()).CopyTo($b,4) }} else {{ $b[0]=2 }}
 New-ItemProperty -Path $ap -Name $name -PropertyType Binary -Value $b -Force | Out-Null
-if($env:PC_ENABLE -eq '0'){{ "Turned off: $name. It will not start at sign-in." }} else {{ "Turned on: $name." }}"##);
+if($env:PC_ENABLE -eq '0'){{ "Turned off: $name. It will not start at sign-in." }} else {{ "Turned on: $name." }}
+"##);
     run_ps_env(&script, &[("PC_SCOPE", scope), ("PC_NAME", name), ("PC_ENABLE", if enable { "1" } else { "0" })]).map(|o| o.trim().to_string()).map_err(friendly)
 }
 
@@ -157,7 +158,8 @@ $val=Get-ItemPropertyValue -Path $run -Name $name
 New-Item -Path 'HKCU:\Software\Pitcrew\StartupBackup' -Force | Out-Null
 Set-ItemProperty -Path 'HKCU:\Software\Pitcrew\StartupBackup' -Name ($env:PC_SCOPE+'|'+$name) -Value ([string]$val)
 Remove-ItemProperty -Path $run -Name $name -ErrorAction Stop
-"Removed: $name (backed up, you can restore it from the list below)."##);
+"Removed: $name (backed up, you can restore it from the list below)."
+"##);
     run_ps_env(&script, &[("PC_SCOPE", scope), ("PC_NAME", name)]).map(|o| o.trim().to_string()).map_err(friendly)
 }
 
@@ -168,7 +170,8 @@ $bk='HKCU:\Software\Pitcrew\StartupBackup'
 $val=Get-ItemPropertyValue -Path $bk -Name ($env:PC_SCOPE+'|'+$name)
 Set-ItemProperty -Path $run -Name $name -Value $val -Type String
 Remove-ItemProperty -Path $bk -Name ($env:PC_SCOPE+'|'+$name) -ErrorAction SilentlyContinue
-"Restored: $name."##);
+"Restored: $name."
+"##);
     run_ps_env(&script, &[("PC_SCOPE", scope), ("PC_NAME", name)]).map(|o| o.trim().to_string()).map_err(friendly)
 }
 

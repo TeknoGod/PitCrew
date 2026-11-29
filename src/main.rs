@@ -1,10 +1,12 @@
 // Release builds on Windows are GUI programs: no black console window behind the app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod catalog;
 mod community;
 mod diskmap;
 mod monitor;
 mod startup; mod cpu; mod deep; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util; mod watch;
+mod pslint;
 mod app;
 
 fn text_report(demo: bool) {
@@ -61,7 +63,10 @@ fn main() -> eframe::Result<()> {
     let theme = arg("--theme=");
     let size = arg("--size=").and_then(|s| { let (w, h) = s.split_once('x')?; Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]) }).unwrap_or([1120.0, 780.0]);
     let opts = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size(size).with_title("Pitcrew"),
+        viewport: {
+            let vb = eframe::egui::ViewportBuilder::default().with_inner_size(size).with_title("Pitcrew");
+            match eframe::icon_data::from_png_bytes(include_bytes!("../assets/pitcrew.png")) { Ok(icon) => vb.with_icon(std::sync::Arc::new(icon)), Err(_) => vb }
+        },
         ..Default::default()
     };
     eframe::run_native("Pitcrew", opts, Box::new(move |cc| {

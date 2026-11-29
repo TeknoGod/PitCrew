@@ -23,13 +23,14 @@ OutputBaseFilename=Pitcrew-Setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\pitcrew.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\pitcrew.exe
 CloseApplications=yes
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a desktop shortcut"
 Name: "runasadmin"; Description: "Always start Pitcrew as administrator (needed for tweaks, driver installs and frame capture; Windows will ask each time)"; Flags: unchecked
 
 [Files]
@@ -38,8 +39,8 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD-PARTY.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Pitcrew"; Filename: "{app}\pitcrew.exe"
-Name: "{autodesktop}\Pitcrew"; Filename: "{app}\pitcrew.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Pitcrew"; Filename: "{app}\pitcrew.exe"; IconFilename: "{app}\pitcrew.exe"
+Name: "{autodesktop}\Pitcrew"; Filename: "{app}\pitcrew.exe"; IconFilename: "{app}\pitcrew.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKA; Subkey: "Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"; ValueType: string; ValueName: "{app}\pitcrew.exe"; ValueData: "~ RUNASADMIN"; Flags: uninsdeletevalue; Tasks: runasadmin

@@ -67,7 +67,18 @@ pub fn run_ps(script: &str) -> Result<String, String> { run_ps_env(script, &[]) 
 /// Same, but values reach the script as environment variables ($env:NAME), never pasted into the script text.
 /// The script goes through a temporary .ps1 file (UTF-8 with BOM), which behaves the same on every Windows setup,
 /// unlike feeding PowerShell line by line through stdin.
+#[cfg(test)]
+thread_local! {
+    /// When set (tests only), scripts are collected instead of run, so the test suite can parse every one of them.
+    pub static CAPTURE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn run_ps_env(script: &str, env: &[(&str, &str)]) -> Result<String, String> {
+    #[cfg(test)]
+    {
+        let captured = CAPTURE.with(|c| c.borrow_mut().as_mut().map(|v| v.push(script.to_string())).is_some());
+        if captured { return Err("captured for parse check".into()); }
+    }
     if !cfg!(windows) {
         return Err("This action only works on Windows.".into());
     }
