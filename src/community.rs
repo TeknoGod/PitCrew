@@ -74,7 +74,7 @@ pub const FIXES: &[Fix] = &[
         title: "Memory integrity (core isolation) can cost some gaming performance",
         symptoms: "lower frame rates than comparable PCs, especially on older CPUs",
         what: "Memory integrity uses virtualization to protect the kernel. On older CPUs that adds overhead; on recent CPUs it's usually small. Listed because it's a known cost, not because you should turn it off.",
-        risk: "Turning it off lowers protection against kernel-level malware. Most people shouldn't. If you do, do it only for a PC used purely for offline games.",
+        risk: "Turning it off lowers protection against kernel-level malware. Most people shouldn't. Some anti-cheats (Vanguard/Valorant, FACEIT) require it, so don't turn it off on a PC that plays those. If you do, do it only for a PC used purely for offline games.",
         undo: "Windows Security > Device security > Core isolation > Memory integrity > On.",
         confidence: Confidence::Low,
         tweak: None,

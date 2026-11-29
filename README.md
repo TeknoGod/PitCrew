@@ -45,6 +45,20 @@ Every capture is saved (`%APPDATA%\Pitcrew\captures.json`), so the next one show
 
 Pitcrew never injects code into a game and never reads its memory. Even so, some online games' anti-cheat is strict about any monitoring tool, so check the game's rules first. This feature is experimental and untested against every game and every PresentMon version.
 
+## Where the advice comes from
+
+Pitcrew's advice is checked against careful public sources rather than "optimizer" folklore, and it says when a claim is only a source's own estimate:
+
+- [valleyofdoom/PC-Tuning](https://github.com/valleyofdoom/PC-Tuning): evidence-oriented, and repeatedly says to benchmark each change. This is why Pitcrew has a *measure first* guide and a before/after capture instead of promising FPS.
+- [Evetech's gaming guide](https://www.evetech.co.za/optimize-windows-11-gaming/e/3784): separates tweaks that move FPS from placebos. Its FPS figures are the shop's own workshop claims, not independent tests, so Pitcrew doesn't repeat them as promises.
+- [Windows Central's 21 gaming tweaks](https://www.windowscentral.com/microsoft/windows-11/my-top-21-ways-to-improve-windows-11-to-increase-gaming-performance-without-hardware-upgrade): the per-game GPU, storage, startup and driver advice.
+
+What Pitcrew **deliberately does not do**: disable telemetry or services, apply registry "ultra performance" packs, run debloat scripts, turn off Defender, or "clean" RAM. Published testing found no measurable FPS effect from these, and some break Windows Update or the Store. The *Tweaks that don't help* guide explains each one.
+
+## Memory use
+
+Pitcrew sits at a flat ~135 MB when idle (measured over a minute: no growth, constant threads and file handles). While watching a game it keeps at most 4,000 samples per session (the loading phase at full resolution, the rest thinned out), and the history files are capped, so memory stays bounded however long a game runs.
+
 ## Safety, in plain words
 
 - **Nothing runs without you clicking it.** Scans only read. Changes need a button press, and installs ask for confirmation.

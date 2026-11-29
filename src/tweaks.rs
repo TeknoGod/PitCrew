@@ -150,6 +150,25 @@ $after=(Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | 
 'Freed {0:N0} MB.' -f (($before-$after)/1MB)"#,
         revert: "",
     },
+    Tweak {
+        id: "fast_startup_off", name: "Turn off Fast Startup",
+        description: "Not an FPS tweak. Fast Startup makes 'Shut down' save a hibernation image, so drivers and the kernel never fully reset. Turning it off gives real clean boots, which helps with stuck drivers, devices that vanish and 'a restart fixed it' problems. Cost: a slightly slower cold boot, mostly on hard drives. Needs 'Run as administrator'.",
+        reversible: true,
+        check: r#"((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -ErrorAction SilentlyContinue).HiberbootEnabled -eq 0)"#,
+        apply: r#"
+$k='HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+$prev=(Get-ItemProperty $k -ErrorAction SilentlyContinue).HiberbootEnabled
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name faststart_prev -Value $(if($null -eq $prev){1}else{[int]$prev})
+Set-ItemProperty -Path $k -Name HiberbootEnabled -Value 0 -Type DWord -ErrorAction Stop
+Set-ItemProperty HKCU:\Software\Pitcrew -Name applied_fast_startup_off -Value 1
+'Fast Startup off. It takes effect the next time you shut down.'"#,
+        revert: r#"
+$p=(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).faststart_prev
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value $(if($null -eq $p){1}else{$p}) -Type DWord -ErrorAction Stop
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_fast_startup_off -ErrorAction SilentlyContinue
+'Fast Startup restored.'"#,
+    },
 ];
 
 /// Ids of tweaks whose end state is already true on this PC, whoever set it (you, Windows or another tool).

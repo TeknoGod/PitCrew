@@ -90,6 +90,34 @@ pub fn evaluate(si: &SystemInfo) -> Vec<Rec> {
         }
     }
 
+    // A drive that is filling up but is not yet a problem: Windows Central suggests keeping the system drive well below full.
+    if si.sys_size_gb > 0.0 {
+        let pct_free = si.sys_free_gb / si.sys_size_gb * 100.0;
+        if si.sys_free_gb >= 20.0 && (10.0..20.0).contains(&pct_free) {
+            let mut r = rec("disk_filling", Severity::Tip, Confidence::Medium, "System drive is getting full",
+                format!("{:.0}% free ({:.0} GB). Nothing is wrong yet, but SSDs and Windows both slow down as a drive fills. Worth tidying before it becomes a problem.", pct_free, si.sys_free_gb));
+            r.guide = Some("free_space");
+            out.push(r);
+        }
+    }
+
+    // --- Two GPUs: the game may be running on the weak one -------------------------
+    {
+        let lower: Vec<String> = si.gpus.iter().map(|g| g.name.to_lowercase()).collect();
+        let integrated = lower.iter().any(|n| n.contains("intel") || n.contains("radeon(tm) graphics") || n.contains("radeon graphics") || n.contains("vega"));
+        let discrete = lower.iter().any(|n| n.contains("nvidia") || n.contains("geforce") || n.contains("radeon rx") || n.contains("rtx") || n.contains("gtx"));
+        if integrated && discrete {
+            let detail = if si.is_laptop {
+                "This laptop has an integrated GPU and a dedicated one. A game that runs on the integrated chip is very slow for what the PC can do. Setting 'High performance' per game fixes it, and it's quick to check.".to_string()
+            } else {
+                "This PC has an integrated GPU and a graphics card. If the monitor cable is plugged into the motherboard, games run on the integrated chip. Plug it into the graphics card.".to_string()
+            };
+            let mut r = rec("two_gpus", Severity::Tip, Confidence::Medium, "Check that games use your dedicated GPU", detail);
+            r.guide = Some("gpu_pref");
+            out.push(r);
+        }
+    }
+
     // --- Memory ---------------------------------------------------------------
     if si.ram_gb > 0.0 && si.ram_gb < 7.5 {
         out.push(rec("ram_low", Severity::Warn, Confidence::High, "Very little RAM",
@@ -212,5 +240,30 @@ mod tests {
         let r = evaluate(&si);
         let d = r.iter().find(|x| x.id == "low_disk").unwrap();
         assert_eq!(d.severity, Severity::Important);
+    }
+
+    #[test]
+    fn two_gpus_gets_a_tip_but_one_gpu_does_not() {
+        let g = |n: &str| Gpu { name: n.into(), ..Default::default() };
+        let two = SystemInfo { gpus: vec![g("Intel(R) UHD Graphics 630"), g("NVIDIA GeForce GTX 1650")], is_laptop: true, ..Default::default() };
+        assert!(evaluate(&two).iter().any(|r| r.id == "two_gpus"));
+        let one = SystemInfo { gpus: vec![g("NVIDIA GeForce GTX 1060 3GB")], ..Default::default() };
+        assert!(!evaluate(&one).iter().any(|r| r.id == "two_gpus"));
+    }
+    #[test]
+    fn filling_drive_is_only_a_tip() {
+        let si = SystemInfo { sys_free_gb: 60.0, sys_size_gb: 400.0, ..Default::default() };
+        let r = evaluate(&si);
+        assert!(r.iter().any(|x| x.id == "disk_filling" && x.severity == Severity::Tip));
+        assert!(!r.iter().any(|x| x.id == "low_disk"));
+    }
+    #[test]
+    fn every_guide_and_tweak_a_rule_points_to_exists() {
+        let si = SystemInfo { gpus: vec![Gpu { name: "Intel UHD".into(), ..Default::default() }, Gpu { name: "NVIDIA RTX 3060".into(), ..Default::default() }],
+            sys_free_gb: 60.0, sys_size_gb: 400.0, ram_gb: 4.0, ..Default::default() };
+        for r in evaluate(&si) {
+            if let Some(g) = r.guide { assert!(crate::guides::find(g).is_some(), "missing guide {g}"); }
+            if let Some(t) = r.tweak { assert!(crate::tweaks::TWEAKS.iter().any(|x| x.id == t), "missing tweak {t}"); }
+        }
     }
 }

@@ -266,6 +266,22 @@ fn find_game(sys: &mut System, extra: &[String]) -> Option<(Pid, String, String)
     None
 }
 
+/// Most samples kept for one session. The loading phase (first 5 minutes) is always kept at full
+/// resolution; once the buffer is full the later part is thinned by half, so memory stays bounded
+/// however long a game runs.
+pub const MAX_SAMPLES: usize = 4000;
+const FULL_RES_S: f64 = 300.0;
+
+pub fn push_bounded(v: &mut Vec<Sample>, s: Sample) {
+    v.push(s);
+    if v.len() > MAX_SAMPLES {
+        let keep_from = v.iter().position(|x| x.t > FULL_RES_S).unwrap_or(v.len());
+        let mut i = 0usize;
+        let mut idx = 0usize;
+        v.retain(|_| { let k = idx < keep_from || i % 2 == 0; if idx >= keep_from { i += 1; } idx += 1; k });
+    }
+}
+
 /// Runs forever on its own thread. `emit` delivers events to the UI.
 pub fn spawn(shared: Arc<Shared>, emit: Box<dyn Fn(Event) + Send>) {
     std::thread::spawn(move || {
@@ -328,7 +344,7 @@ pub fn spawn(shared: Arc<Shared>, emit: Box<dyn Fn(Event) + Send>) {
                                 other_cores: (total_cores - game_cores).max(0.0),
                             };
                             emit(Event::Tick { name: a.name.clone(), sample: sample.clone() });
-                            a.samples.push(sample);
+                            push_bounded(&mut a.samples, sample);
                             cur = Some(a);
                             std::thread::sleep(Duration::from_secs(2));
                         }
@@ -342,6 +358,16 @@ pub fn spawn(shared: Arc<Shared>, emit: Box<dyn Fn(Event) + Send>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_buffer_stays_bounded_and_keeps_the_load_phase() {
+        let mut v: Vec<Sample> = vec![];
+        for i in 1..=200_000 { push_bounded(&mut v, Sample { t: i as f64 * 2.0, ..Default::default() }); }
+        assert!(v.len() <= MAX_SAMPLES, "len {}", v.len());
+        assert_eq!(v.iter().filter(|x| x.t <= 300.0).count(), 150);
+        assert!(v.windows(2).all(|w| w[0].t < w[1].t));
+    }
+
 
     fn s(t: f64, read: f64) -> Sample { Sample { t, read_mbs: read, cores: 1.0, ram_mb: 1000.0, free_ram_mb: 4000.0, ..Default::default() } }
     fn session(load: Option<f64>, start: i64) -> Summary { Summary { name: "G".into(), start_unix: start, load_secs: load, min_free_ram_mb: 4000.0, ..Default::default() } }
