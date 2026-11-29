@@ -155,3 +155,12 @@ pub fn relaunch_as_admin() {
         }
     }
 }
+
+/// Restart Windows in 10 seconds (the user confirmed in the app).
+pub fn restart_pc() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("shutdown").args(["/r", "/t", "10", "/c", "Pitcrew: restarting to finish your tweaks"]).creation_flags(0x0800_0000).spawn();
+    }
+}

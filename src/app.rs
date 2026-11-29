@@ -51,6 +51,7 @@ enum Msg {
     Admin(bool),
     FirstLook(String, Result<GameReport, String>),
     IconsReady,
+    Latency(Result<monitor::Latency, String>),
 }
 
 fn tab_from_name(n: Option<&str>) -> Tab {
@@ -141,6 +142,13 @@ pub struct App {
     first_look: Option<(String, Result<GameReport, String>)>,
     pick_game: Option<String>,
     logo: Option<egui::TextureHandle>,
+    cat_inflight: Option<(String, bool)>,
+    pending_reboot: Vec<String>,
+    pending_game: Vec<String>,
+    pending_hidden: bool,
+    restart_confirm: bool,
+    lat_busy: bool,
+    lat: Option<Result<monitor::Latency, String>>,
 }
 
 impl App {
@@ -169,10 +177,11 @@ impl App {
             mon_sys: None, mon_live: monitor::Live::default(), mon_hist: monitor::History::default(), mon_last: None, mon_gpu_last: None, mon_gpu_busy: false, mon_step: 0,
             game_pid: None, game_path: if demo { r"C:\Nexon\Library\maplestory\appdata\MapleStory.exe".into() } else { String::new() },
             live: if demo { Some(stream::Stream::demo()) } else { None },
-            overlay: None, overlay_right: true, tuner: None, tune_secs: 20.0,
+            overlay: None, overlay_right: true, tuner: None, tune_secs: 10.0,
             cat_on: if demo { vec!["power_high".into(), "g_hags".into(), "wu_activity".into()] } else { vec![] }, cat_applied: if demo { vec!["game_mode".into()] } else { catalog::applied() },
             cat_busy: false, cat_filter: None, cat_search: String::new(), cat_note: None, cat_confirm: None,
             is_admin: if demo { Some(true) } else { None }, icons: HashMap::new(), icons_asked: 0, first_look: None, pick_game: None, logo: None,
+            cat_inflight: None, pending_reboot: if demo { vec!["g_hags".into()] } else { load_pending() }, pending_game: vec![], pending_hidden: false, restart_confirm: false, lat_busy: false, lat: None,
         };
         app.start_scan();
         if !demo {
@@ -309,9 +318,10 @@ impl App {
                 Msg::Space(r) => { self.space_busy = false; match r { Ok((root, list)) => { self.space_input = root.display().to_string(); self.space_root = Some(root); self.space = Some(list); } Err(e) => self.space_err = Some(e) } }
                 Msg::MonGpu(g) => { self.mon_gpu_busy = false; self.mon_live.gpu = g; }
                 Msg::CatState(v) => self.cat_on = v,
-                Msg::CatDone(r) => { self.cat_busy = false; self.cat_note = Some(match r { Ok(m) => m, Err(e) => format!("Couldn't do that: {e}") }); self.cat_applied = catalog::applied(); self.refresh_cat_state(); }
+                Msg::CatDone(r) => { self.cat_busy = false; self.note_restart(r.is_ok()); self.cat_note = Some(match r { Ok(m) => m, Err(e) => format!("Couldn't do that: {e}") }); self.cat_applied = catalog::applied(); self.refresh_cat_state(); }
                 Msg::Admin(a) => { self.is_admin = Some(a); if a { self.restart_stream(); } }
                 Msg::FirstLook(name, r) => self.first_look = Some((name, r)),
+                Msg::Latency(r) => { self.lat_busy = false; self.lat = Some(r); }
                 Msg::IconsReady => self.icons.retain(|_, v| v.is_some()),
                 Msg::Applied(a) => self.applied = a,
                 Msg::TweakState(t) => self.tweak_on = t,
@@ -342,7 +352,7 @@ impl App {
                 Msg::Watch(ev) => match ev {
                     watch::Event::Retarget { pid } => { self.game_pid = Some(pid); self.restart_stream(); }
                     watch::Event::Started { name, path, pid } => {
-                        self.game_pid = Some(pid); self.game_path = path; self.restart_stream();
+                        self.game_pid = Some(pid); self.game_path = path; self.restart_stream(); self.pending_game.clear();
                         let first_time = !self.history.iter().any(|h| h.name.eq_ignore_ascii_case(&name));
                         if first_time { self.run_first_look(&name); }
                         self.watching = Some((name, watch::Sample::default())); self.notice = None; }
@@ -524,6 +534,29 @@ impl eframe::App for App {
             });
         }
 
+        if !self.pending_reboot.is_empty() && !self.pending_hidden {
+            let names: Vec<String> = self.pending_reboot.iter().filter_map(|id| catalog::find(id).map(|t| t.name)).collect();
+            egui::Panel::top("restart").frame(banner_frame(warn())).show_inside(root, |ui| {
+                ui.label(RichText::new(format!("Restart the PC to finish {} change{}", names.len(), if names.len() == 1 { "" } else { "s" })).strong());
+                ui.label(RichText::new(names.join(", ")).small());
+                ui.horizontal(|ui| {
+                    if ui.button("Restart now").clicked() { self.restart_confirm = true; }
+                    if ui.button("Later").clicked() { self.pending_hidden = true; }
+                });
+            });
+        }
+        if self.restart_confirm {
+            let ctx = root.ctx().clone();
+            let mut open = true;
+            egui::Window::new("Restart the PC now?").collapsible(false).resizable(false).open(&mut open).show(&ctx, |ui| {
+                ui.label("Save anything you're working on first. Windows restarts 10 seconds after you click Restart.");
+                ui.horizontal(|ui| {
+                    if ui.button("Restart").clicked() { if !self.demo { util::restart_pc(); } self.restart_confirm = false; }
+                    if ui.button("Cancel").clicked() { self.restart_confirm = false; }
+                });
+            });
+            if !open { self.restart_confirm = false; }
+        }
         egui::Panel::top("bar").frame(egui::Frame::new().fill(nav_bg()).inner_margin(egui::Margin::symmetric(12, 8))).show_inside(root, |ui| {
             ui.horizontal(|ui| {
                 if self.logo.is_none() { self.logo = png_texture(ui.ctx(), "pitcrew-logo", include_bytes!("../assets/pitcrew.png")); }
@@ -1155,7 +1188,7 @@ impl App {
                         startup::Kind::Normal => {}
                     }
                     if !e.enabled { chip(ui, "OFF", muted()); }
-                    ui.label(RichText::new(match e.scope.as_str() { "User" => "this user", "Machine" => "all users", _ => "all users (32-bit)" }).weak().small());
+                    ui.label(RichText::new(startup::scope_label(&e.scope)).weak().small());
                 });
                 ui.label(RichText::new(&e.data).monospace().small().weak());
                 ui.label(&v.note);
@@ -1165,8 +1198,8 @@ impl App {
                         let label = if e.enabled { "Turn off" } else { "Turn on" };
                         if ui.add_enabled(!self.startup_busy, egui::Button::new(label)).clicked() { todo_toggle = Some((e.scope.clone(), e.name.clone(), !e.enabled)); }
                     }
-                    if v.kind != startup::Kind::Normal && ui.add_enabled(!self.startup_busy, egui::Button::new("Remove (backed up)")).clicked() { todo_remove = Some((e.scope.clone(), e.name.clone())); }
-                    if e.scope != "User" { ui.label(RichText::new("needs Run as administrator").weak().small()); }
+                    if v.kind != startup::Kind::Normal && startup::is_registry(&e.scope) && ui.add_enabled(!self.startup_busy, egui::Button::new("Remove (backed up)")).clicked() { todo_remove = Some((e.scope.clone(), e.name.clone())); }
+                    if !matches!(e.scope.as_str(), "User" | "Folder") { ui.label(RichText::new("needs Run as administrator").weak().small()); }
                 });
             });
         }
@@ -1183,7 +1216,7 @@ impl App {
             if let Some((sc, nm)) = restore { self.startup_action(move || startup::restore(&sc, &nm)); }
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("Not listed here: programs that start from scheduled tasks, services or the Startup folder. Autoruns from Microsoft shows those too.").weak().small());
+        ui.label(RichText::new("Covers the Run keys, both Startup folders and scheduled tasks that start at sign-in or boot (Microsoft's own tasks are hidden). Services aren't listed.").weak().small());
     }
 
     // ---------------- Disk space ----------------
@@ -1306,6 +1339,24 @@ impl App {
             }),
             None => card(ui, |ui| { ui.label(RichText::new("GPU").strong()); ui.label(RichText::new("No GPU readings. Pitcrew reads NVIDIA cards through nvidia-smi (installed with the NVIDIA driver). AMD and Intel GPU live stats aren't available to Pitcrew yet.").weak()); }),
         };
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Driver latency").strong());
+            ui.label(RichText::new("Checks whether a driver is hogging the CPU with hardware events, which causes audio crackle and micro-stutter (what LatencyMon measures). Takes 10 seconds; best while the stutter is happening.").weak().small());
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.lat_busy, egui::Button::new("Check now")).clicked() {
+                    self.lat_busy = true;
+                    let (tx, ctx, demo) = (self.tx.clone(), self.ctx.clone(), self.demo);
+                    std::thread::spawn(move || { let _ = tx.send(Msg::Latency(monitor::check_latency(demo))); ctx.request_repaint(); });
+                }
+                if self.lat_busy { ui.spinner(); }
+            });
+            match &self.lat {
+                Some(Ok(l)) => { let (bad_, text) = monitor::latency_verdict(l); ui.colored_label(if bad_ { warn() } else { good() }, text); }
+                Some(Err(e)) => { ui.colored_label(warn(), e); }
+                None => {}
+            }
+        });
         ui.label(RichText::new("CPU temperature isn't shown: Windows doesn't give it to normal programs. Tools like HWiNFO read it with a kernel driver, which Pitcrew deliberately doesn't install.").weak().small());
         ui.add_space(4.0);
         ui.label(RichText::new("How to read it while a game runs: GPU near 100% means the graphics card is the limit (lower resolution or settings). GPU well under 100% with the game still slow points at the CPU, memory or the drive.").small());
@@ -1375,6 +1426,7 @@ impl App {
 
     fn cat_apply(&mut self, id: String, revert: bool) {
         let Some(t) = catalog::find(&id) else { return };
+        self.cat_inflight = Some((id.clone(), revert));
         self.cat_busy = true;
         self.cat_note = None;
         let (tx, ctx, demo, dir) = (self.tx.clone(), self.ctx.clone(), self.demo, self.game_dir());
@@ -1444,8 +1496,9 @@ impl App {
         // First look: fixes for a game Pitcrew has never seen, available on its first run
         if let Some((name, r)) = self.first_look.clone() {
             if name == picked {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(format!("First look at {name}")).size(17.0).strong());
+                let n = match &r { Ok(rep) => game::findings(rep, si).iter().filter(|x| x.severity >= Severity::Warn).count(), Err(_) => 0 };
+                let head = if n == 0 { format!("First look at {name}: nothing serious") } else { format!("First look at {name}: {n} thing{} to fix", if n == 1 { "" } else { "s" }) };
+                egui::CollapsingHeader::new(RichText::new(head).size(16.0).strong()).id_salt("firstlook").default_open(false).show(ui, |ui| {
                     match r {
                         Err(e) => { ui.label(RichText::new(e).color(warn())); }
                         Ok(rep) => {
@@ -1484,6 +1537,10 @@ impl App {
                 if self.is_admin == Some(false) && ui.button("Restart as administrator").clicked() { util::relaunch_as_admin(); } });
         }
 
+        if running && !self.pending_game.is_empty() {
+            let names: Vec<String> = self.pending_game.iter().filter_map(|id| catalog::find(id).map(|t| t.name)).collect();
+            ui.colored_label(warn(), format!("Restart {picked} to use: {}", names.join(", ")));
+        }
         // Auto-tune
         card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1493,7 +1550,8 @@ impl App {
                 let st = t.status.lock().map(|s| s.clone()).unwrap_or_default();
                 ui.add(egui::ProgressBar::new(st.progress).show_percentage());
                 ui.label(RichText::new(if st.seconds_left > 0.5 { format!("{}  -  {:.0} s, keep playing the same spot", st.phase, st.seconds_left) } else { st.phase.clone() }).strong());
-                if let (Some(b), Some(n)) = (st.baseline, st.noise_pct) { ui.label(RichText::new(format!("Your normal: {:.0} FPS average, {:.0} FPS 1% low (runs differ by {:.1}%)", b.0, b.1, n)).weak().small()); }
+                if let Some(b) = st.baseline { ui.label(RichText::new(format!("Before tuning: {:.0} FPS average, {:.0} FPS 1% low", b.0, b.1)).weak().small()); }
+                if let Some(c) = st.capped { ui.label(RichText::new(format!("{} is held at {c:.0} FPS by V-Sync or a frame limit, so tweaks can only improve the 1% lows and stutter. Turn the limit off in the game's settings to test the average too.", st.game)).color(info()).small()); }
                 for step in &st.steps {
                     ui.horizontal_wrapped(|ui| {
                         match step.kept { Some(true) => chip(ui, "KEPT", good()), Some(false) => chip(ui, "PUT BACK", muted()), None => { ui.spinner(); } }
@@ -1505,18 +1563,20 @@ impl App {
                 if busy { if ui.button("Stop (puts back the tweak being tested)").clicked() { t.cancel.store(true, Ordering::Relaxed); } }
                 else if ui.button("Close").clicked() { self.tuner = None; self.cat_applied = catalog::applied(); self.refresh_cat_state(); }
             } else {
-                let n = catalog::all().iter().filter(|t| t.auto && !self.cat_on.contains(&t.id)).count();
-                ui.label(format!("Measures {picked} for a baseline, then tries {n} performance tweaks one at a time. Each is kept only if FPS or 1% lows clearly improve; otherwise it's put back automatically. Security and privacy tweaks are never touched."));
-                ui.horizontal(|ui| {
-                    ui.label("Seconds per measurement");
-                    ui.add(egui::Slider::new(&mut self.tune_secs, 15.0..=60.0).step_by(5.0));
-                });
-                ui.label(RichText::new(format!("Takes about {:.0} minutes. Play the same spot the whole time: stand still in a busy area, or loop the game's benchmark.", ((n + 2) as f64 * (self.tune_secs + 4.0)) / 60.0)).weak().small());
+                let dir = self.game_dir();
+                let todo: Vec<catalog::Tw> = autotune::candidates(&dir).into_iter().filter(|t| !self.cat_on.contains(&t.id)).collect();
+                let n = todo.len();
+                ui.label(format!("Tests each tweak below in {} alternating rounds (without it, with it, with it, without it...) and keeps it only if {picked} is faster in every round. Online games swing a lot from moment to moment, and this way those swings cancel out. Anything not kept is put back.", autotune::ROUNDS));
+                for t in &todo { ui.label(RichText::new(format!("-  {}", t.name)).small()); }
+                if n == 0 { ui.label(RichText::new("Every auto-testable tweak is already on.").color(good())); }
+                ui.label(RichText::new("Never tried automatically: tweaks that need a restart, and anything that costs security or changes privacy/debloat settings.").weak().small());
+                ui.horizontal(|ui| { ui.label("Seconds per round"); ui.add(egui::Slider::new(&mut self.tune_secs, 5.0..=30.0).step_by(5.0)); });
+                let mins = ((n * autotune::ROUNDS * 2 + 1) as f64 * (self.tune_secs + 3.0)) / 60.0;
+                ui.label(RichText::new(format!("Takes about {mins:.0} minutes. Keep playing normally in one area (or loop the game's benchmark), with the game in front.")).weak().small());
                 let ready = running && self.live.is_some();
                 if ui.add_enabled(ready && n > 0, egui::Button::new(RichText::new(format!("Auto-tune {picked}")).strong())).clicked() {
                     let src = self.live.as_ref().map(|l| l.shared.clone()).unwrap();
-                    let cands: Vec<catalog::Tw> = catalog::all().into_iter().filter(|t| t.auto).collect();
-                    self.tuner = Some(autotune::start(picked.clone(), self.game_dir(), src, cands, self.tune_secs, self.demo));
+                    self.tuner = Some(autotune::start(picked.clone(), dir.clone(), src, todo.clone(), self.tune_secs, self.demo));
                 }
                 if !running { ui.label(RichText::new(format!("Start {picked} to auto-tune it.")).weak().small()); }
             }
@@ -1525,7 +1585,7 @@ impl App {
         // Restart batch: tweaks that can only be measured after a game or PC restart
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Needs a restart to test").strong());
+            ui.label(RichText::new("Needs a restart (not tested automatically)").strong());
             ui.label(RichText::new("These only take effect after restarting the game or the PC, so auto-tune can't try them one by one. Apply the ones you want here, restart, then auto-tune again to compare with your saved numbers.").weak().small());
             for t in catalog::all().into_iter().filter(|t| !t.auto && t.id != "mpo_off" && matches!(t.cat, Cat::Fps | Cat::Latency) && t.risk < Risk::High && matches!(t.evidence, Evidence::Measured | Evidence::Mixed) && matches!(t.effect, catalog::Effect::Reboot | catalog::Effect::GameRestart)) {
                 self.tweak_row(ui, &t);
@@ -1554,7 +1614,13 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             chip(ui, &t.evidence.label().to_uppercase(), evidence_col(t.evidence));
-            ui.label(RichText::new(t.effect.label()).weak().small());
+            match t.effect {
+                catalog::Effect::Reboot => chip(ui, "RESTART PC", warn()),
+                catalog::Effect::GameRestart => chip(ui, "RESTART GAME", info()),
+                catalog::Effect::SignOut => chip(ui, "SIGN OUT", info()),
+                catalog::Effect::Now => { ui.label(RichText::new("instant").weak().small()); }
+            }
+            if self.pending_reboot.contains(&t.id) { chip(ui, "WAITING FOR RESTART", warn()); }
             if t.risk == Risk::High { chip(ui, "SECURITY COST", bad()); } else if t.risk == Risk::Medium { chip(ui, "TRADE-OFF", warn()); }
             if mine { chip(ui, "APPLIED BY PITCREW", accent()); }
         });
@@ -1601,6 +1667,34 @@ impl App {
                 });
                 if !open { self.cat_confirm = None; }
             } else { self.cat_confirm = None; }
+        }
+    }
+}
+
+fn pending_file() -> PathBuf { watch::data_dir().join("pending_restart.json") }
+fn boot_time() -> u64 { sysinfo::System::boot_time().unwrap_or(0) }
+
+/// Tweaks applied since the last restart that only take effect after one. Forgotten once the PC has restarted.
+fn load_pending() -> Vec<String> {
+    let v: serde_json::Value = std::fs::read_to_string(pending_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let boot = v.get("boot").and_then(|b| b.as_u64()).unwrap_or(0);
+    if boot.abs_diff(boot_time()) > 120 { return vec![]; }
+    v.get("ids").and_then(|i| i.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+fn save_pending(ids: &[String]) {
+    if let Some(d) = pending_file().parent() { let _ = std::fs::create_dir_all(d); }
+    let _ = std::fs::write(pending_file(), serde_json::json!({"boot": boot_time(), "ids": ids}).to_string());
+}
+
+impl App {
+    fn note_restart(&mut self, ok: bool) {
+        let Some((id, _)) = self.cat_inflight.take() else { return };
+        if !ok { return; }
+        let Some(t) = catalog::find(&id) else { return };
+        match t.effect {
+            catalog::Effect::Reboot => { if !self.pending_reboot.contains(&id) { self.pending_reboot.push(id); } self.pending_hidden = false; if !self.demo { save_pending(&self.pending_reboot); } }
+            catalog::Effect::GameRestart if self.watching.is_some() => { if !self.pending_game.contains(&id) { self.pending_game.push(id); } }
+            _ => {}
         }
     }
 }

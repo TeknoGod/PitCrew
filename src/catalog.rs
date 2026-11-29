@@ -114,6 +114,26 @@ pub fn gaming() -> Vec<Tw> {
             "pwr_usbsuspend", "2a737441-1930-4402-8d77-b2bebba308a3", "48e6b7a6-50f5-4782-a5d4-53bb8f07e226", 0),
         tw("g_priority_sep", "Favour the foreground app in the scheduler (Win32PrioritySeparation 0x26)", "Gives the window you're using (the game) longer, boosted CPU time slices than background programs.", "Background tasks get less CPU while you play. Effect is small and varies.", Fps, Mixed, Now, Low, PC_TUNING)
             .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl", "Win32PrioritySeparation", "DWord", "38").auto(),
+        Tw { needs_game_dir: true, ..tw("g_game_priority", "Run the game at High CPU priority", "Like Process Lasso: the game gets the CPU before background programs. Set now on the running game and remembered for next launches (Windows' per-program PerfOptions setting).", "Voice chat, streaming or recording in the background can get choppy while the game hogs the CPU. Some anti-cheats block changing a game's priority.", Fps, Mixed, Now, Low, PC_TUNING)
+            .ps(r#"$p = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($env:PC_GAMEDIR + '\', [StringComparison]::OrdinalIgnoreCase) } | Sort-Object WorkingSet64 -Descending)[0]
+if (-not $p) { throw 'The game is not running, so its priority could not be set.' }
+$exe = $p.ProcessName + '.exe'
+$base = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe"
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name prio_exe -Value $exe
+Set-ItemProperty HKCU:\Software\Pitcrew -Name prio_created -Value $(if (Test-Path -LiteralPath $base) { 0 } else { 1 })
+New-Item -Path "$base\PerfOptions" -Force | Out-Null
+New-ItemProperty -Path "$base\PerfOptions" -Name CpuPriorityClass -PropertyType DWord -Value 3 -Force | Out-Null
+$p.PriorityClass = 'High'"#,
+                r#"$b = Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue
+$exe = $b.prio_exe
+if ($exe) {
+  $base = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe"
+  Remove-ItemProperty -Path "$base\PerfOptions" -Name CpuPriorityClass -ErrorAction SilentlyContinue
+  if ($b.prio_created -eq 1) { Remove-Item -Path $base -Recurse -ErrorAction SilentlyContinue }
+  Get-Process | Where-Object { ($_.ProcessName + '.exe') -eq $exe } | ForEach-Object { try { $_.PriorityClass = 'Normal' } catch { } }
+  Remove-ItemProperty HKCU:\Software\Pitcrew -Name prio_exe,prio_created -ErrorAction SilentlyContinue }"#,
+                r#"$exe = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).prio_exe; [bool]$exe -and ((Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe\PerfOptions" -ErrorAction SilentlyContinue).CpuPriorityClass -eq 3)"#).auto() },
         tw("g_ultimate_plan", "Ultimate Performance power plan", "A hidden Windows plan that removes the last power-saving micro-delays. Pitcrew adds it and switches to it; your old plan is remembered.", "Most power-hungry plan. Desktops only.", Fps, Mixed, Now, Low, WINUTIL)
             .ps(r#"$cur = ((powercfg /getactivescheme | Out-String) -replace '(?s).*?([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}).*','$1')
 New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null

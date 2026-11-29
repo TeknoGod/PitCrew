@@ -26,9 +26,12 @@ pub fn all_scripts() -> Vec<(String, String)> {
         let _ = crate::startup::scan(false);
         let _ = crate::startup::set_enabled("User", "x", false);
         let _ = crate::startup::set_enabled("User", "x", true);
+        let _ = crate::startup::set_enabled("Folder", "x.lnk", false);
+        let _ = crate::startup::set_enabled("Task", "\\x", false);
         let _ = crate::startup::remove("User", "x");
         let _ = crate::startup::restore("User", "x");
     }));
+    add("latency", capture(|| { let _ = crate::monitor::check_latency(false); }));
     add("icons", capture(|| { crate::gameicons::extract(&["C:\\pslint-nonexistent.exe".to_string()]); }));
     let all = crate::catalog::all();
     add("catalog-engine", capture(|| {

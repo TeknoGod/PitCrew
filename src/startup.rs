@@ -39,6 +39,12 @@ pub struct Verdict { pub kind: Kind, pub note: String }
 
 fn looks_like_path(data: &str) -> bool { data.contains('\\') || data.contains('/') || data.contains(':') || data.to_lowercase().contains(".exe") }
 
+pub fn is_registry(scope: &str) -> bool { matches!(scope, "User" | "Machine" | "Machine32") }
+
+pub fn scope_label(scope: &str) -> &'static str {
+    match scope { "User" => "this user", "Machine" => "all users", "Machine32" => "all users (32-bit)", "Folder" => "Startup folder", "CommonFolder" => "Startup folder, all users", "Task" => "scheduled task", _ => "" }
+}
+
 pub fn classify(e: &Entry) -> Verdict {
     let d = e.data.trim();
     let low = d.to_lowercase();
@@ -62,6 +68,12 @@ pub fn classify(e: &Entry) -> Verdict {
 
 const SCAN_PS: &str = r##"
 $ErrorActionPreference='SilentlyContinue'
+function Probe($data){ $r=[pscustomobject]@{exists=$null;pub='';sig=''}
+  if($data -match '[\\/:]'){ $exe=ExeOf $data; $r.exists=[bool](Test-Path -LiteralPath $exe)
+    if($r.exists){ $sg=Get-AuthenticodeSignature -LiteralPath $exe; $r.sig=[string]$sg.Status
+      if($sg.SignerCertificate){ $r.pub=($sg.SignerCertificate.Subject -replace '.*CN=("?)([^,"]+).*','$2') } } }
+  return $r }
+function ApprovedOn($a,$name){ if($a){ $ap=$a.PSObject.Properties[$name]; if($ap -and $ap.Value -is [byte[]] -and $ap.Value.Length -gt 0){ return (($ap.Value[0] -band 1) -eq 0) } }; return $true }
 function ExeOf($c){ $c=[Environment]::ExpandEnvironmentVariables($c.Trim()); if($c -match '^"([^"]+)"'){return $Matches[1]}; if($c -match '^(.+?\.(exe|dll|bat|cmd|com|lnk|msc))(\s|$)'){return $Matches[1]}; return $c.Split(' ')[0] }
 $base='\Software\Microsoft\Windows\CurrentVersion\'
 $defs=@(
@@ -75,19 +87,28 @@ foreach($d in $defs){
   foreach($prop in $p.PSObject.Properties){
     if($prop.Name -like 'PS*'){continue}
     $data=[string]$prop.Value
-    $en=$true
-    if($a){ $ap=$a.PSObject.Properties[$prop.Name]; if($ap -and $ap.Value -is [byte[]] -and $ap.Value.Length -gt 0){ $en = (($ap.Value[0] -band 1) -eq 0) } }
-    $exists=$null; $pub=''; $sig=''
-    if($data -match '[\\/:]'){
-      $exe=ExeOf $data
-      $exists=[bool](Test-Path -LiteralPath $exe)
-      if($exists){ $sg=Get-AuthenticodeSignature -LiteralPath $exe
-        $sig=[string]$sg.Status
-        if($sg.SignerCertificate){ $pub=($sg.SignerCertificate.Subject -replace '.*CN=("?)([^,"]+).*','$2') } }
-    }
-    $entries+=[pscustomobject]@{scope=$d[0];name=$prop.Name;data=$data;enabled=$en;exists=$exists;publisher=$pub;signature=$sig}
+    $pr=Probe $data
+    $entries+=[pscustomobject]@{scope=$d[0];name=$prop.Name;data=$data;enabled=(ApprovedOn $a $prop.Name);exists=$pr.exists;publisher=$pr.pub;signature=$pr.sig}
   }
 }
+$sh=New-Object -ComObject WScript.Shell
+foreach($d in @(@('Folder',[Environment]::GetFolderPath('Startup'),'HKCU:'+$base+'Explorer\StartupApproved\StartupFolder'),@('CommonFolder',[Environment]::GetFolderPath('CommonStartup'),'HKLM:'+$base+'Explorer\StartupApproved\StartupFolder'))){
+  if(-not $d[1] -or -not (Test-Path -LiteralPath $d[1])){continue}
+  $a=Get-ItemProperty -Path $d[2]
+  foreach($f in @(Get-ChildItem -LiteralPath $d[1] -File)){
+    if($f.Name -eq 'desktop.ini'){continue}
+    $data=$f.FullName
+    if($f.Extension -eq '.lnk'){ $l=$sh.CreateShortcut($f.FullName); if($l.TargetPath){ $data=('"'+$l.TargetPath+'" '+$l.Arguments).Trim() } }
+    $pr=Probe $data
+    $entries+=[pscustomobject]@{scope=$d[0];name=$f.Name;data=$data;enabled=(ApprovedOn $a $f.Name);exists=$pr.exists;publisher=$pr.pub;signature=$pr.sig} } }
+foreach($t in @(Get-ScheduledTask)){
+  if($t.TaskPath -like '\Microsoft\*'){continue}
+  $trig=@($t.Triggers | Where-Object { $_ -and $_.CimClass.CimClassName -in @('MSFT_TaskLogonTrigger','MSFT_TaskBootTrigger') })
+  if($trig.Count -eq 0){continue}
+  $act=@($t.Actions | Where-Object { $_.Execute })[0]; if(-not $act){continue}
+  $data=('"'+$act.Execute.Trim('"')+'" '+$act.Arguments).Trim()
+  $pr=Probe $data
+  $entries+=[pscustomobject]@{scope='Task';name=($t.TaskPath+$t.TaskName);data=$data;enabled=([string]$t.State -ne 'Disabled');exists=$pr.exists;publisher=$pr.pub;signature=$pr.sig} }
 $removed=@()
 $bk=Get-ItemProperty -Path 'HKCU:\Software\Pitcrew\StartupBackup'
 if($bk){ foreach($prop in $bk.PSObject.Properties){ if($prop.Name -like 'PS*'){continue}; $i=$prop.Name.IndexOf('|'); if($i -gt 0){ $removed+=[pscustomobject]@{scope=$prop.Name.Substring(0,$i);name=$prop.Name.Substring($i+1);data=[string]$prop.Value} } } }
@@ -101,6 +122,8 @@ pub const DEMO_JSON: &str = r#"{"entries":[
 {"scope":"User","name":"AF_counter_4126040","data":"21","enabled":true,"exists":null,"publisher":"","signature":""},
 {"scope":"User","name":"Adobe Acrobat Synchronizer","data":"\"C:\\Program Files\\Adobe\\Acrobat DC\\Acrobat\\AdobeCollabSync.exe\"","enabled":true,"exists":true,"publisher":"Adobe Inc.","signature":"Valid"},
 {"scope":"Machine","name":"Logi Download Assistant","data":"\"C:\\Program Files\\LogiDownloadAssistant\\bin\\logi_download_assistant.exe\" -system-restarted","enabled":false,"exists":true,"publisher":"Logitech","signature":"Valid"},
+{"scope":"Task","name":"\\GoogleUpdateTaskMachineUA","data":"\"C:\\Program Files (x86)\\Google\\Update\\GoogleUpdate.exe\" /ua /installsource scheduler","enabled":true,"exists":true,"publisher":"Google LLC","signature":"Valid"},
+{"scope":"Folder","name":"Spotify.lnk","data":"\"C:\\Users\\Michelle\\AppData\\Roaming\\Spotify\\Spotify.exe\" --autostart","enabled":true,"exists":true,"publisher":"Spotify AB","signature":"Valid"},
 {"scope":"User","name":"OldUpdater","data":"\"C:\\Program Files\\Gone\\updater.exe\"","enabled":true,"exists":false,"publisher":"","signature":""}
 ],"removed":[]}"#;
 
@@ -127,6 +150,8 @@ switch($env:PC_SCOPE){
   'User'      { $run='HKCU:'+$base+'Run';  $ap='HKCU:'+$base+'Explorer\StartupApproved\Run' }
   'Machine'   { $run='HKLM:'+$base+'Run';  $ap='HKLM:'+$base+'Explorer\StartupApproved\Run' }
   'Machine32' { $run='HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run'; $ap='HKLM:'+$base+'Explorer\StartupApproved\Run32' }
+  'Folder'       { $run=$null; $ap='HKCU:'+$base+'Explorer\StartupApproved\StartupFolder' }
+  'CommonFolder' { $run=$null; $ap='HKLM:'+$base+'Explorer\StartupApproved\StartupFolder' }
   default     { throw 'Unknown startup location.' }
 }
 $name=$env:PC_NAME
@@ -139,6 +164,14 @@ fn friendly(e: String) -> String {
 
 /// Turn an entry off or on the way Task Manager does. Nothing is deleted.
 pub fn set_enabled(scope: &str, name: &str, enable: bool) -> Result<String, String> {
+    if scope == "Task" {
+        let script = r##"$ErrorActionPreference='Stop'
+$n=$env:PC_NAME; $i=$n.LastIndexOf('\')
+$path=$n.Substring(0,$i+1); $tn=$n.Substring($i+1)
+if($env:PC_ENABLE -eq '1'){ Enable-ScheduledTask -TaskPath $path -TaskName $tn | Out-Null; "Turned on: $tn." } else { Disable-ScheduledTask -TaskPath $path -TaskName $tn | Out-Null; "Turned off: $tn. The scheduled task stays, it just won't run." }
+"##;
+        return run_ps_env(script, &[("PC_NAME", name), ("PC_ENABLE", if enable { "1" } else { "0" })]).map(|o| o.trim().to_string()).map_err(friendly);
+    }
     let script = format!(r##"{SCOPE_PS}
 $ErrorActionPreference='Stop'
 if(-not (Test-Path -LiteralPath $ap)){{ New-Item -Path $ap -Force | Out-Null }}
@@ -152,6 +185,7 @@ if($env:PC_ENABLE -eq '0'){{ "Turned off: $name. It will not start at sign-in." 
 
 /// Delete an entry, after copying it to HKCU:\Software\Pitcrew\StartupBackup so it can be restored.
 pub fn remove(scope: &str, name: &str) -> Result<String, String> {
+    if !is_registry(scope) { return Err("Only registry entries can be removed here; turn this one off instead.".into()); }
     let script = format!(r##"{SCOPE_PS}
 $ErrorActionPreference='Stop'
 $val=Get-ItemPropertyValue -Path $run -Name $name
@@ -164,6 +198,7 @@ Remove-ItemProperty -Path $run -Name $name -ErrorAction Stop
 }
 
 pub fn restore(scope: &str, name: &str) -> Result<String, String> {
+    if !is_registry(scope) { return Err("Unknown startup location.".into()); }
     let script = format!(r##"{SCOPE_PS}
 $ErrorActionPreference='Stop'
 $bk='HKCU:\Software\Pitcrew\StartupBackup'
@@ -201,7 +236,8 @@ mod tests {
     #[test]
     fn demo_parses_with_the_disabled_and_data_entries() {
         let s = from_json(DEMO_JSON).unwrap();
-        assert_eq!(s.entries.len(), 7);
+        assert_eq!(s.entries.len(), 9);
+        assert!(s.entries.iter().any(|x| x.scope == "Task") && s.entries.iter().any(|x| x.scope == "Folder"));
         assert!(s.entries.iter().any(|x| !x.enabled && x.name.contains("Logi")));
         assert_eq!(s.entries.iter().filter(|x| classify(x).kind == Kind::NotACommand).count(), 2);
     }

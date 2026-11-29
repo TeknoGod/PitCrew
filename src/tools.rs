@@ -111,7 +111,7 @@ pub fn recommend(si: &SystemInfo, h: Option<&Health>) -> Vec<Tool> {
     hw.winget = Some(("REALiX.HWiNFO", "HWiNFO"));
     out.push(hw);
     out.push(t("LatencyMon", "Finds drivers that cause audio crackle and micro-stutter (high DPC latency).",
-        "Only worth running if you get crackling audio or short freezes that nothing else explains.".into(), "https://www.resplendence.com/latencymon"));
+        "Run Pitcrew's driver latency check first (Live monitor). If it says latency is high, LatencyMon names the exact driver responsible.".into(), "https://www.resplendence.com/latencymon"));
     out
 }
 
