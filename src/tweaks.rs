@@ -1,0 +1,132 @@
+use crate::model::GUID_HIGH_PERF;
+use crate::util::run_ps;
+
+pub struct Tweak {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub reversible: bool,
+    pub apply: &'static str,
+    pub revert: &'static str,
+}
+
+// Every reversible tweak records its previous value under HKCU:\Software\Pitcrew so Revert can restore it exactly.
+pub const TWEAKS: &[Tweak] = &[
+    Tweak {
+        id: "power_high", name: "Switch to High performance power plan",
+        description: "Stops the CPU being capped by Power saver. Remembers your previous plan. Not recommended on laptops (more heat/noise).",
+        reversible: true,
+        apply: r#"
+$cur = ((powercfg /getactivescheme | Out-String) -replace '(?s).*?([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}).*','$1')
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name power_prev -Value $cur
+powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+if ($LASTEXITCODE -ne 0) { throw 'This PC does not offer the High performance plan (common on modern-standby laptops).' }
+Set-ItemProperty HKCU:\Software\Pitcrew -Name applied_power_high -Value 1
+'Power plan set to High performance.'"#,
+        revert: r#"
+$p = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).power_prev
+if ($p) { powercfg /setactive $p }
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_power_high -ErrorAction SilentlyContinue
+'Previous power plan restored.'"#,
+    },
+    Tweak {
+        id: "game_mode", name: "Enable Windows Game Mode",
+        description: "Asks Windows to prioritise a running game and hold back background updates/driver installs while you play. Small but free.",
+        reversible: true,
+        apply: r#"
+$k='HKCU:\Software\Microsoft\GameBar'
+New-Item -Path $k -Force | Out-Null
+$prev=(Get-ItemProperty $k -ErrorAction SilentlyContinue).AutoGameModeEnabled
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name gamemode_prev -Value $(if($null -eq $prev){-1}else{[int]$prev})
+Set-ItemProperty $k -Name AutoGameModeEnabled -Value 1 -Type DWord
+Set-ItemProperty HKCU:\Software\Pitcrew -Name applied_game_mode -Value 1
+'Game Mode enabled.'"#,
+        revert: r#"
+$k='HKCU:\Software\Microsoft\GameBar'
+$p=(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).gamemode_prev
+if ($p -eq -1 -or $null -eq $p) { Remove-ItemProperty $k -Name AutoGameModeEnabled -ErrorAction SilentlyContinue } else { Set-ItemProperty $k -Name AutoGameModeEnabled -Value $p -Type DWord }
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_game_mode -ErrorAction SilentlyContinue
+'Game Mode setting restored.'"#,
+    },
+    Tweak {
+        id: "transparency_off", name: "Turn off transparency effects",
+        description: "Saves a little GPU/CPU on weak or integrated graphics. Changes the look slightly. Takes effect immediately.",
+        reversible: true,
+        apply: r#"
+$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$prev=(Get-ItemProperty $k -ErrorAction SilentlyContinue).EnableTransparency
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name transp_prev -Value $(if($null -eq $prev){1}else{[int]$prev})
+Set-ItemProperty $k -Name EnableTransparency -Value 0 -Type DWord
+Set-ItemProperty HKCU:\Software\Pitcrew -Name applied_transparency_off -Value 1
+'Transparency effects off.'"#,
+        revert: r#"
+$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$p=(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).transp_prev
+Set-ItemProperty $k -Name EnableTransparency -Value $(if($null -eq $p){1}else{$p}) -Type DWord
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_transparency_off -ErrorAction SilentlyContinue
+'Transparency effects restored.'"#,
+    },
+    Tweak {
+        id: "mpo_off", name: "Disable Multiplane Overlay (MPO)",
+        description: "Community/NVIDIA workaround for flickering, alt-tab stutter and driver crashes on RTX 20-50, GTX 16 and Radeon RX 5000-9000 cards. Sets the Dwm 'OverlayTestMode' value. Needs 'Run as administrator' and a reboot. Only apply if you have those symptoms.",
+        reversible: true,
+        apply: r#"
+$k='HKLM:\SOFTWARE\Microsoft\Windows\Dwm'
+New-ItemProperty -Path $k -Name OverlayTestMode -Value 5 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name applied_mpo_off -Value 1
+'MPO disabled. Reboot for it to take effect.'"#,
+        revert: r#"
+Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -Name OverlayTestMode -ErrorAction Stop
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_mpo_off -ErrorAction SilentlyContinue
+'MPO restored to default. Reboot for it to take effect.'"#,
+    },
+    Tweak {
+        id: "temp_clean", name: "Delete temp files older than 7 days",
+        description: "Clears your user temp folder of files not touched for a week. Files in use are skipped. This CANNOT be undone (the files are deleted, not moved).",
+        reversible: false,
+        apply: r#"
+$before=(Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item -Force -ErrorAction SilentlyContinue
+$after=(Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+'Freed {0:N0} MB.' -f (($before-$after)/1MB)"#,
+        revert: "",
+    },
+];
+
+pub fn find(id: &str) -> Option<&'static Tweak> { TWEAKS.iter().find(|t| t.id == id) }
+
+pub fn create_restore_point() -> Result<String, String> {
+    run_ps(r#"
+Checkpoint-Computer -Description 'Pitcrew before tweak' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+'Restore point created.'"#)
+    .map_err(|e| format!("Could not create a restore point (needs 'Run as administrator' and System Protection turned on): {e}"))
+}
+
+pub fn apply(t: &Tweak, restore_point: bool) -> Result<String, String> {
+    let mut msg = String::new();
+    if restore_point {
+        msg.push_str(&create_restore_point()?);
+        msg.push(' ');
+    }
+    msg.push_str(&run_ps(t.apply)?);
+    Ok(msg)
+}
+
+pub fn revert(t: &Tweak) -> Result<String, String> {
+    if !t.reversible { return Err("This tweak can't be undone.".into()); }
+    run_ps(t.revert)
+}
+
+/// IDs of tweaks this tool has applied (and not yet reverted) on this PC.
+pub fn applied_ids() -> Vec<String> {
+    run_ps(r#"(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -like 'applied_*' } | ForEach-Object { $_.Name.Substring(8) }"#)
+        .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)]
+pub const _HIGH_PERF: &str = GUID_HIGH_PERF;
