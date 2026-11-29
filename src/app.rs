@@ -284,70 +284,96 @@ impl App {
     }
 }
 
-const BG: Color32 = Color32::from_rgb(17, 19, 26);
-const NAV_BG: Color32 = Color32::from_rgb(12, 14, 20);
-const CARD: Color32 = Color32::from_rgb(27, 30, 40);
-const BORDER: Color32 = Color32::from_rgb(44, 48, 62);
-const ACCENT: Color32 = Color32::from_rgb(116, 102, 255);
-const ACCENT_LIGHT: Color32 = Color32::from_rgb(160, 150, 255);
-const GOOD: Color32 = Color32::from_rgb(80, 200, 120);
-const WARN: Color32 = Color32::from_rgb(235, 165, 50);
-const BAD: Color32 = Color32::from_rgb(230, 80, 80);
-const INFO: Color32 = Color32::from_rgb(80, 165, 235);
-const MUTED: Color32 = Color32::from_rgb(120, 126, 142);
+/// One palette per theme. The app follows the PC's light/dark setting.
+struct Pal { bg: Color32, nav_bg: Color32, card: Color32, border: Color32, accent: Color32, accent_light: Color32, good: Color32, warn: Color32, bad: Color32,
+             info: Color32, muted: Color32, chip_text: Color32, nav_hover: Color32, nav_text: Color32, widget: Color32, widget_hover: Color32 }
+
+const DARK_PAL: Pal = Pal {
+    bg: Color32::from_rgb(17, 19, 26), nav_bg: Color32::from_rgb(12, 14, 20), card: Color32::from_rgb(27, 30, 40), border: Color32::from_rgb(44, 48, 62),
+    accent: Color32::from_rgb(116, 102, 255), accent_light: Color32::from_rgb(160, 150, 255), good: Color32::from_rgb(80, 200, 120),
+    warn: Color32::from_rgb(235, 165, 50), bad: Color32::from_rgb(230, 80, 80), info: Color32::from_rgb(80, 165, 235), muted: Color32::from_rgb(120, 126, 142),
+    chip_text: Color32::from_rgb(12, 13, 18), nav_hover: Color32::from_rgb(34, 38, 52), nav_text: Color32::from_rgb(205, 209, 222),
+    widget: Color32::from_rgb(40, 44, 58), widget_hover: Color32::from_rgb(54, 59, 78),
+};
+const LIGHT_PAL: Pal = Pal {
+    bg: Color32::from_rgb(244, 245, 249), nav_bg: Color32::from_rgb(232, 234, 241), card: Color32::from_rgb(255, 255, 255), border: Color32::from_rgb(219, 222, 233),
+    accent: Color32::from_rgb(98, 84, 240), accent_light: Color32::from_rgb(86, 72, 220), good: Color32::from_rgb(22, 128, 62),
+    warn: Color32::from_rgb(176, 100, 0), bad: Color32::from_rgb(200, 38, 38), info: Color32::from_rgb(22, 98, 188), muted: Color32::from_rgb(105, 112, 130),
+    chip_text: Color32::WHITE, nav_hover: Color32::from_rgb(220, 223, 236), nav_text: Color32::from_rgb(45, 50, 66),
+    widget: Color32::from_rgb(222, 225, 239), widget_hover: Color32::from_rgb(206, 211, 234),
+};
+
+static DARK: AtomicBool = AtomicBool::new(true);
+fn pal() -> &'static Pal { if DARK.load(Ordering::Relaxed) { &DARK_PAL } else { &LIGHT_PAL } }
+fn bg() -> Color32 { pal().bg }
+fn nav_bg() -> Color32 { pal().nav_bg }
+fn card_fill() -> Color32 { pal().card }
+fn border() -> Color32 { pal().border }
+fn accent() -> Color32 { pal().accent }
+fn accent_light() -> Color32 { pal().accent_light }
+fn good() -> Color32 { pal().good }
+fn warn() -> Color32 { pal().warn }
+fn bad() -> Color32 { pal().bad }
+fn info() -> Color32 { pal().info }
+fn muted() -> Color32 { pal().muted }
 
 fn sev_color(s: Severity) -> Color32 {
-    match s { Severity::Important => BAD, Severity::Warn => WARN, Severity::Tip => INFO, Severity::Info => MUTED }
+    match s { Severity::Important => bad(), Severity::Warn => warn(), Severity::Tip => info(), Severity::Info => muted() }
 }
 
 fn theme(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CARD;
-    v.extreme_bg_color = Color32::from_rgb(12, 13, 18);
-    v.faint_bg_color = CARD;
-    v.hyperlink_color = ACCENT_LIGHT;
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
-    v.window_stroke = egui::Stroke::new(1.0, BORDER);
-    let r = egui::CornerRadius::same(7);
-    v.window_corner_radius = egui::CornerRadius::same(12);
-    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.corner_radius = r; }
-    v.widgets.inactive.bg_fill = Color32::from_rgb(40, 44, 58);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(40, 44, 58);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(54, 59, 78);
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|st| {
+    for (which, p) in [(egui::Theme::Dark, &DARK_PAL), (egui::Theme::Light, &LIGHT_PAL)] {
+        let mut v = if which == egui::Theme::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        v.panel_fill = p.bg;
+        v.window_fill = p.card;
+        v.extreme_bg_color = if which == egui::Theme::Dark { Color32::from_rgb(12, 13, 18) } else { Color32::WHITE };
+        v.faint_bg_color = p.card;
+        v.hyperlink_color = p.accent_light;
+        v.selection.bg_fill = p.accent;
+        v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+        v.window_stroke = egui::Stroke::new(1.0, p.border);
+        v.window_corner_radius = egui::CornerRadius::same(12);
+        let r = egui::CornerRadius::same(7);
+        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.corner_radius = r; }
+        v.widgets.inactive.bg_fill = p.widget;
+        v.widgets.inactive.weak_bg_fill = p.widget;
+        v.widgets.hovered.weak_bg_fill = p.widget_hover;
+        ctx.set_visuals_of(which, v);
+    }
+    ctx.all_styles_mut(|st| {
         st.spacing.item_spacing = egui::vec2(10.0, 8.0);
         st.spacing.button_padding = egui::vec2(12.0, 6.0);
     });
 }
 
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    let r = egui::Frame::new().fill(CARD).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(14).show(ui, add);
+    let r = egui::Frame::new().fill(card_fill()).stroke(egui::Stroke::new(1.0, border())).corner_radius(10).inner_margin(14).show(ui, add);
     ui.add_space(8.0);
     r
 }
 
 fn banner_frame(col: Color32) -> egui::Frame {
-    egui::Frame::new().fill(col.gamma_multiply(0.25)).stroke(egui::Stroke::new(1.0, col)).inner_margin(10)
+    let fill = if DARK.load(Ordering::Relaxed) { col.gamma_multiply(0.25) } else { col.lerp_to_gamma(Color32::WHITE, 0.86) };
+    egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.0, col)).inner_margin(10)
 }
 
 fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
-    ui.label(RichText::new(format!(" {text} ")).small().strong().color(Color32::from_rgb(12, 13, 18)).background_color(col));
+    ui.label(RichText::new(format!(" {text} ")).small().strong().color(pal().chip_text).background_color(col));
 }
 
 fn nav_label(ui: &mut egui::Ui, text: &str) {
     ui.add_space(10.0);
-    ui.label(RichText::new(text).small().color(MUTED));
+    ui.label(RichText::new(text).small().color(muted()));
 }
 
 fn stat_card(ui: &mut egui::Ui, title: &str, big: &str, small: &str, bar: Option<(f32, Color32)>, note: Option<Color32>) {
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_min_height(86.0);
-        ui.label(RichText::new(title).small().color(MUTED));
-        ui.label(RichText::new(big).size(16.0).strong().color(note.unwrap_or(Color32::WHITE)));
+        ui.label(RichText::new(title).small().color(muted()));
+        let mut big_text = RichText::new(big).size(16.0).strong();
+        if let Some(c) = note { big_text = big_text.color(c); }
+        ui.label(big_text);
         if let Some((f, c)) = bar { ui.add(egui::ProgressBar::new(f).fill(c).desired_height(8.0)); }
         ui.label(RichText::new(small).weak());
     });
@@ -373,7 +399,7 @@ fn show_recs(ui: &mut egui::Ui, recs: &[Rec], on: &[String]) -> Option<(Tab, Opt
             ui.horizontal(|ui| {
                 if let Some(g) = r.guide { if ui.button("Open guide").clicked() { goto = Some((Tab::Guides, Some(g))); } }
                 if let Some(t) = r.tweak {
-                    if on.iter().any(|x| x == t) { chip(ui, "ALREADY ON", GOOD); }
+                    if on.iter().any(|x| x == t) { chip(ui, "ALREADY ON", good()); }
                     else if ui.button("Go to tweak").clicked() { goto = Some((Tab::Tweaks, None)); }
                 }
             });
@@ -384,10 +410,11 @@ fn show_recs(ui: &mut egui::Ui, recs: &[Rec], on: &[String]) -> Option<(Tab, Opt
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        DARK.store(root.visuals().dark_mode, Ordering::Relaxed);
         self.poll();
 
         if let Some(u) = self.update.clone() {
-            egui::Panel::top("update").frame(banner_frame(GOOD)).show_inside(root, |ui| {
+            egui::Panel::top("update").frame(banner_frame(good())).show_inside(root, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("Update available: Pitcrew {} (you have {})", u.version, updater::VERSION)).strong());
                     if ui.add_enabled(!self.update_busy, egui::Button::new("Update now")).clicked() { self.apply_update(); }
@@ -398,7 +425,7 @@ impl eframe::App for App {
             });
         }
         if let Some(n) = self.notice.clone() {
-            egui::Panel::top("notice").frame(banner_frame(WARN)).show_inside(root, |ui| {
+            egui::Panel::top("notice").frame(banner_frame(warn())).show_inside(root, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(n).strong());
                     if ui.button("Open Game Doctor").clicked() { self.tab = Tab::Game; self.notice = None; }
@@ -407,9 +434,9 @@ impl eframe::App for App {
             });
         }
 
-        egui::Panel::left("nav").resizable(false).default_size(214.0).frame(egui::Frame::new().fill(NAV_BG).inner_margin(14)).show_inside(root, |ui| {
+        egui::Panel::left("nav").resizable(false).default_size(214.0).frame(egui::Frame::new().fill(nav_bg()).inner_margin(14)).show_inside(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Pitcrew").size(26.0).strong().color(ACCENT_LIGHT));
+                ui.label(RichText::new("Pitcrew").size(26.0).strong().color(accent_light()));
                 ui.label(RichText::new(format!("v{}", updater::VERSION)).weak().small());
             });
             ui.label(RichText::new("Honest PC tuning").weak());
@@ -433,8 +460,8 @@ impl eframe::App for App {
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.add_space(4.0);
-                if self.demo { ui.label(RichText::new("DEMO DATA").color(WARN).small()); }
-                if let Some((name, _)) = &self.watching { ui.label(RichText::new(format!("Watching {name}")).color(GOOD).small()); }
+                if self.demo { ui.label(RichText::new("DEMO DATA").color(warn()).small()); }
+                if let Some((name, _)) = &self.watching { ui.label(RichText::new(format!("Watching {name}")).color(good()).small()); }
                 else if self.watch_settings.auto_watch { ui.label(RichText::new("Waiting for a game").weak().small()); }
                 if ui.add_enabled(!self.update_busy, egui::Button::new("Check for updates")).clicked() { self.update_note = None; self.check_update(); }
                 if ui.add_enabled(!self.scanning, egui::Button::new("Rescan this PC")).clicked() { self.start_scan(); }
@@ -443,8 +470,8 @@ impl eframe::App for App {
             });
         });
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(20)).show_inside(root, |ui| {
-            if let Some(e) = &self.error { ui.colored_label(Color32::LIGHT_RED, e); }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(20)).show_inside(root, |ui| {
+            if let Some(e) = &self.error { ui.colored_label(bad(), e); }
             let Some(si) = self.info.clone() else {
                 if self.scanning { ui.add_space(40.0); ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Reading your PC...").size(18.0)); }); }
                 return;
@@ -484,14 +511,14 @@ impl App {
         let selected = self.tab == tab;
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
         if selected || resp.hovered() {
-            ui.painter().rect_filled(rect, 7.0, if selected { ACCENT } else { Color32::from_rgb(34, 38, 52) });
+            ui.painter().rect_filled(rect, 7.0, if selected { accent() } else { pal().nav_hover });
         }
-        let col = if selected { Color32::WHITE } else { Color32::from_rgb(205, 209, 222) };
+        let col = if selected { Color32::WHITE } else { pal().nav_text };
         ui.painter().text(rect.left_center() + egui::vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), col);
         if badge > 0 {
             let c = rect.right_center() - egui::vec2(18.0, 0.0);
-            ui.painter().circle_filled(c, 10.0, if selected { Color32::WHITE } else { WARN });
-            ui.painter().text(c, egui::Align2::CENTER_CENTER, badge.to_string(), egui::FontId::proportional(12.0), Color32::from_rgb(12, 13, 18));
+            ui.painter().circle_filled(c, 10.0, if selected { Color32::WHITE } else { warn() });
+            ui.painter().text(c, egui::Align2::CENTER_CENTER, badge.to_string(), egui::FontId::proportional(12.0), if selected { Color32::from_rgb(12, 13, 18) } else { pal().chip_text });
         }
         if resp.clicked() { self.tab = tab; }
     }
@@ -501,11 +528,11 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Game watching").strong());
-                if self.watch_settings.auto_watch { chip(ui, "ON", GOOD); } else { chip(ui, "OFF", MUTED); }
+                if self.watch_settings.auto_watch { chip(ui, "ON", good()); } else { chip(ui, "OFF", muted()); }
             });
             if let Some((name, sm)) = &self.watching {
                 let secs = sm.t as u64;
-                ui.label(RichText::new(format!("Watching {name}  -  {}:{:02}", secs / 60, secs % 60)).color(GOOD).strong());
+                ui.label(RichText::new(format!("Watching {name}  -  {}:{:02}", secs / 60, secs % 60)).color(good()).strong());
                 ui.label(format!("game {:.1} cores, {:.1} GB RAM, reading {:.0} MB/s, {:.1} GB RAM free", sm.cores, sm.ram_mb / 1024.0, sm.read_mbs, sm.free_ram_mb / 1024.0));
             } else if self.watch_settings.auto_watch {
                 ui.label("Waiting for a game to start. Pitcrew measures how each game loads and tells you when it gets slower than your usual.");
@@ -526,18 +553,18 @@ impl App {
         let mut all: Vec<Rec> = self.recs.iter().chain(self.health_recs.iter()).cloned().collect();
         all.sort_by(|a, b| b.severity.cmp(&a.severity));
         let count = |s: Severity| all.iter().filter(|r| r.severity == s).count();
-        let (imp, warn, tip) = (count(Severity::Important), count(Severity::Warn), count(Severity::Tip));
-        let serious = imp + warn;
+        let (imp, warns, tip) = (count(Severity::Important), count(Severity::Warn), count(Severity::Tip));
+        let serious = imp + warns;
 
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             if serious == 0 {
-                ui.label(RichText::new("Looking good").size(26.0).strong().color(GOOD));
+                ui.label(RichText::new("Looking good").size(26.0).strong().color(good()));
                 ui.label("No serious problems found.");
             } else {
-                let col = if imp > 0 { BAD } else { WARN };
+                let col = if imp > 0 { bad() } else { warn() };
                 ui.label(RichText::new(format!("{serious} thing{} worth fixing", if serious == 1 { "" } else { "s" })).size(26.0).strong().color(col));
-                ui.label(format!("{imp} important, {warn} warning{}, {tip} tip{}", if warn == 1 { "" } else { "s" }, if tip == 1 { "" } else { "s" }));
+                ui.label(format!("{imp} important, {warns} warning{}, {tip} tip{}", if warns == 1 { "" } else { "s" }, if tip == 1 { "" } else { "s" }));
             }
             if self.health.is_none() && self.error.is_none() {
                 ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Still reading Windows' logs...").weak()); });
@@ -556,9 +583,9 @@ impl App {
 
         ui.label(RichText::new("This PC").size(18.0).strong());
         let gpu = si.gpus.iter().map(|g| g.name.clone()).collect::<Vec<_>>().join(", ");
-        let ram_note = if si.ram_rated_mhz > 0 && si.ram_running_mhz > 0 && si.ram_running_mhz + 100 < si.ram_rated_mhz { Some(WARN) } else { None };
+        let ram_note = if si.ram_rated_mhz > 0 && si.ram_running_mhz > 0 && si.ram_running_mhz + 100 < si.ram_rated_mhz { Some(warn()) } else { None };
         let free_frac = if si.sys_size_gb > 0.0 { (si.sys_free_gb / si.sys_size_gb) as f32 } else { 1.0 };
-        let disk_col = if si.sys_free_gb < 5.0 || free_frac < 0.05 { BAD } else if si.sys_free_gb < 20.0 || free_frac < 0.10 { WARN } else { GOOD };
+        let disk_col = if si.sys_free_gb < 5.0 || free_frac < 0.05 { bad() } else if si.sys_free_gb < 20.0 || free_frac < 0.10 { warn() } else { good() };
         ui.columns(3, |c| {
             stat_card(&mut c[0], "PROCESSOR", &si.cpu_name, &format!("{} cores / {} threads", si.cores, si.threads), None, None);
             stat_card(&mut c[1], "MEMORY", &format!("{:.0} GB", si.ram_gb.round()), &format!("running {} MHz, rated {} MHz", si.ram_running_mhz, si.ram_rated_mhz), None, ram_note);
@@ -569,7 +596,7 @@ impl App {
             stat_card(&mut c[0], "WINDOWS DRIVE", &format!("{} - {:.0} GB free", if si.sys_drive_media.is_empty() { "drive" } else { &si.sys_drive_media }, si.sys_free_gb),
                 &format!("of {:.0} GB", si.sys_size_gb), Some(((1.0 - free_frac).clamp(0.0, 1.0), disk_col)), None);
             stat_card(&mut c[1], "WINDOWS", si.os_name(), &format!("build {}  -  power plan: {}", si.os_build, si.power_plan_name()), None, None);
-            stat_card(&mut c[2], "STARTUP", &format!("{} programs", si.startup.len()), if si.startup.len() > 12 { "more than you likely need" } else { "looks reasonable" }, None, if si.startup.len() > 12 { Some(WARN) } else { None });
+            stat_card(&mut c[2], "STARTUP", &format!("{} programs", si.startup.len()), if si.startup.len() > 12 { "more than you likely need" } else { "looks reasonable" }, None, if si.startup.len() > 12 { Some(warn()) } else { None });
         });
         ui.add_space(10.0);
         ui.label(RichText::new("Everything stays on this PC. Driver installs only come from Windows Update or approved vendor packages, and always ask first.").weak().small());
@@ -637,9 +664,9 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t.name).strong());
-                    if by_us { chip(ui, "APPLIED BY PITCREW", GOOD); }
-                    else if already { chip(ui, "ALREADY ON", GOOD); }
-                    if !t.reversible { chip(ui, "CANNOT BE UNDONE", BAD); }
+                    if by_us { chip(ui, "APPLIED BY PITCREW", good()); }
+                    else if already { chip(ui, "ALREADY ON", good()); }
+                    if !t.reversible { chip(ui, "CANNOT BE UNDONE", bad()); }
                 });
                 ui.label(t.description);
                 if already { ui.label(RichText::new("This PC is already set this way (by you, Windows or another tool), so there is nothing to do. Pitcrew didn't make the change, so it won't undo it either.").weak()); }
@@ -691,7 +718,7 @@ impl App {
                 ui.label(format!("Undo: {}", f.undo));
                 ui.horizontal_wrapped(|ui| {
                     for (l, u) in f.sources { link_button(ui, l, u); }
-                    if let Some(t) = f.tweak { if self.tweak_on.iter().any(|x| x == t) { chip(ui, "ALREADY ON", GOOD); } else if ui.button("Go to tweak").clicked() { go_tweaks = true; } }
+                    if let Some(t) = f.tweak { if self.tweak_on.iter().any(|x| x == t) { chip(ui, "ALREADY ON", good()); } else if ui.button("Go to tweak").clicked() { go_tweaks = true; } }
                 });
             });
         }
@@ -725,7 +752,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("When did the problem start?");
             ui.add(egui::TextEdit::singleline(&mut self.started_text).hint_text("YYYY-MM-DD (optional)").desired_width(150.0));
-            if !self.started_text.trim().is_empty() && self.started_day().is_none() { ui.colored_label(Color32::LIGHT_RED, "use the form 2026-11-25"); }
+            if !self.started_text.trim().is_empty() && self.started_day().is_none() { ui.colored_label(bad(), "use the form 2026-11-25"); }
         });
     }
 
@@ -858,12 +885,12 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("See what the game itself is doing").size(17.0).strong());
-                chip(ui, "EXPERIMENTAL", WARN);
+                chip(ui, "EXPERIMENTAL", warn());
             });
             ui.label("Normally Pitcrew can only see what the PC does around a game. This reads Windows' own performance data for the game's process (GPU use, video memory, its busiest CPU thread, disk and memory pressure), names the bottleneck with the numbers that prove it, and can record real frame times. Run it again after a change to get a measured before/after.");
             if ui.checkbox(&mut self.watch_settings.experimental, "Enable experimental deep capture").changed() { save = true; }
             if self.watch_settings.experimental {
-                ui.label(RichText::new("Pitcrew never injects code into the game or reads its memory. Even so, some online games' anti-cheat is strict about any monitoring tool. If the game has one, check its rules first. Use at your own risk.").color(WARN).small());
+                ui.label(RichText::new("Pitcrew never injects code into the game or reads its memory. Even so, some online games' anti-cheat is strict about any monitoring tool. If the game has one, check its rules first. Use at your own risk.").color(warn()).small());
                 if ui.checkbox(&mut self.watch_settings.presentmon, "Also record real frame times (FPS, 1% lows, stutters)").changed() { save = true; }
                 if self.watch_settings.presentmon {
                     ui.label(RichText::new("Uses PresentMon (Intel, open source, MIT). It is downloaded once from github.com/GameTechDev/PresentMon, checked against the SHA-256 GitHub publishes, and needs 'Run as administrator'.").weak().small());
@@ -871,7 +898,7 @@ impl App {
                 let target = self.watching.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| self.game_query.trim().to_string());
                 ui.horizontal(|ui| {
                     ui.label("Program:");
-                    if let Some((n, _)) = &self.watching { ui.label(RichText::new(format!("{n} (running now)")).color(GOOD)); }
+                    if let Some((n, _)) = &self.watching { ui.label(RichText::new(format!("{n} (running now)")).color(good())); }
                     else { ui.add(egui::TextEdit::singleline(&mut self.game_query).hint_text("e.g. MapleStory").desired_width(200.0)); }
                     let can = !self.deep_busy && target.len() >= 2;
                     if ui.add_enabled(can, egui::Button::new(format!("Capture {} seconds", deep::DEFAULT_SECS))).clicked() { self.run_deep(game::clean_query(&target).unwrap_or(target.clone())); }
@@ -885,7 +912,7 @@ impl App {
         if let Some((rep, verdict, cmp)) = self.deep_result.clone() {
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let col = match verdict.kind { deep::Kind::NotThePc => GOOD, deep::Kind::Unclear => MUTED, _ => WARN };
+                let col = match verdict.kind { deep::Kind::NotThePc => good(), deep::Kind::Unclear => muted(), _ => warn() };
                 ui.label(RichText::new(format!("{}: {}", rep.game, verdict.headline)).size(19.0).strong().color(col));
                 for e in &verdict.evidence { ui.label(RichText::new(e).weak()); }
                 ui.add_space(4.0);
@@ -895,7 +922,7 @@ impl App {
                     ui.label(RichText::new("Frame times").strong());
                     ui.label(format!("{:.0} FPS average, {:.0} FPS 1% low, {:.0} FPS 0.1% low. Worst frame {:.0} ms. {} stutter{} (frames more than 2.5x the usual) in {} frames.",
                         fr.avg_fps, fr.low1_fps, fr.low01_fps, fr.worst_ms, fr.stutters, if fr.stutters == 1 { "" } else { "s" }, fr.frames));
-                } else if let Some(n) = &rep.frame_note { ui.add_space(4.0); ui.label(RichText::new(format!("No frame times: {n}")).color(WARN)); }
+                } else if let Some(n) = &rep.frame_note { ui.add_space(4.0); ui.label(RichText::new(format!("No frame times: {n}")).color(warn())); }
                 if let Some(c) = &rep.counters {
                     ui.add_space(6.0);
                     ui.label(RichText::new("What the game was using").strong());

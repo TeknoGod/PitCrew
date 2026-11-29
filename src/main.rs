@@ -55,10 +55,18 @@ fn main() -> eframe::Result<()> {
     // Hidden helpers for testing and screenshots: --tab=game  --size=1100x1300
     let arg = |k: &str| args.iter().find_map(|a| a.strip_prefix(k).map(String::from));
     let start_tab = arg("--tab=");
+    let theme = arg("--theme=");
     let size = arg("--size=").and_then(|s| { let (w, h) = s.split_once('x')?; Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]) }).unwrap_or([1120.0, 780.0]);
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default().with_inner_size(size).with_title("Pitcrew"),
         ..Default::default()
     };
-    eframe::run_native("Pitcrew", opts, Box::new(move |cc| Ok(Box::new(app::App::new(demo, no_update_check, start_tab.as_deref(), cc.egui_ctx.clone())))))
+    eframe::run_native("Pitcrew", opts, Box::new(move |cc| {
+        match theme.as_deref() {
+            Some("light") => cc.egui_ctx.options_mut(|o| o.theme_preference = eframe::egui::ThemePreference::Light),
+            Some("dark") => cc.egui_ctx.options_mut(|o| o.theme_preference = eframe::egui::ThemePreference::Dark),
+            _ => {}
+        }
+        Ok(Box::new(app::App::new(demo, no_update_check, start_tab.as_deref(), cc.egui_ctx.clone())))
+    }))
 }
