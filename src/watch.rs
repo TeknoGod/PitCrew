@@ -43,7 +43,9 @@ pub struct Summary {
 
 #[derive(Clone, Debug)]
 pub enum Event {
-    Started { name: String, path: String },
+    Started { name: String, path: String, pid: u32 },
+    /// The game's real process turned out to be a different one (launcher hand-off); frame capture must follow it.
+    Retarget { pid: u32 },
     Tick { name: String, sample: Sample },
     Ended { summary: Summary, verdict: Verdict },
 }
@@ -322,7 +324,7 @@ pub fn spawn(shared: Arc<Shared>, emit: Box<dyn Fn(Event) + Send>) {
                 None => {
                     let extra = shared.extra.lock().map(|e| e.clone()).unwrap_or_default();
                     if let Some((pid, name, path)) = find_game(&mut sys, &extra) {
-                        emit(Event::Started { name: name.clone(), path: path.clone() });
+                        emit(Event::Started { name: name.clone(), path: path.clone(), pid: pid.as_u32() });
                         let now = Instant::now();
                         cur = Some(Active { pid, name, path, start_unix: now_unix(), started: now, last: now, samples: vec![], ticks: 0 });
                         std::thread::sleep(Duration::from_secs(2));
@@ -335,7 +337,7 @@ pub fn spawn(shared: Arc<Shared>, emit: Box<dyn Fn(Event) + Send>) {
                     a.ticks += 1;
                     if a.ticks % 10 == 5 {
                         let extra = shared.extra.lock().map(|e| e.clone()).unwrap_or_default();
-                        if let Some((pid, path)) = better_process(&mut sys, a.pid, &a.path, &extra) { a.pid = pid; a.path = path; }
+                        if let Some((pid, path)) = better_process(&mut sys, a.pid, &a.path, &extra) { a.pid = pid; a.path = path; emit(Event::Retarget { pid: pid.as_u32() }); }
                     }
                     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[a.pid]), true, kind);
                     sys.refresh_memory();
@@ -497,6 +499,7 @@ mod tests {
                 Ok(Event::Started { .. }) => started = true,
                 Ok(Event::Tick { .. }) => ticks += 1,
                 Ok(Event::Ended { summary, verdict }) => ended = Some((summary, verdict)),
+                Ok(Event::Retarget { .. }) => {}
                 Err(_) => {}
             }
         }

@@ -144,3 +144,14 @@ mod tests {
         assert_eq!(date_from_unix(d * 86400 + 5), "2026-02-28");
     }
 }
+
+/// Start a new elevated copy of Pitcrew (Windows asks for permission) and close this one.
+pub fn relaunch_as_admin() {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let ok = run_ps_env("Start-Process -FilePath $env:PC_EXE -Verb RunAs", &[("PC_EXE", &exe.to_string_lossy())]).is_ok();
+            if ok { std::process::exit(0); }
+        }
+    }
+}

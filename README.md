@@ -19,20 +19,19 @@ Pitcrew checks GitHub for new releases when it starts and shows an **Update now*
 
 ## What it does
 
-| Tab | What you get |
+Pitcrew opens as a small window (about 480 x 800) with three main screens and a *More* menu.
+
+| Screen | What you get |
 |---|---|
-| **Overview** | Your hardware at a glance: CPU, RAM (and whether it runs at its rated speed), GPU, drive type, power plan, startup load. |
-| **Recommendations** | Plain-language advice from your hardware, including whether Windows 10 or 11 suits this PC better. Each has a severity, a confidence level and the trade-off. |
-| **Health** | Reads Windows' own logs for the last 30 days: graphics-driver crashes, hardware (WHEA) errors, disk errors, unexpected shutdowns, blue screens, repeat app crashes. Also drive health, what's using RAM/CPU now, and a timeline of what changed recently. |
-| **Game Doctor** | "It ran great before and now it lags." **Pitcrew watches for games automatically while it's open.** It measures how long each game takes to load, remembers it, and tells you when loading gets much slower than your own usual, with a list of what changed on the PC since the last normal session. You can also type any program's name for a full check: where it's installed (SSD or HDD?), disk, CPU, RAM and Defender activity, crashes. |
-| **Community fixes** | Fixes people found on GitHub and forums, matched to your GPU, with symptoms, risk and how to undo. Includes the MPO fix for flicker and alt-tab stutter (see [MPO-GPU-FIX](https://github.com/RedDot-3ND7355/MPO-GPU-FIX)). |
-| **Drivers** | Driver age per GPU, links to the official vendor pages, and one-click installs from Windows Update or approved vendor packages via winget. |
-| **Live monitor** | Built in: CPU, memory and GPU right now, with throttling warnings (NVIDIA cards via `nvidia-smi`). Doesn't show CPU temperature, because Windows doesn't expose it without a kernel driver, which Pitcrew won't install. |
-| **Disk space** | Built in, read-only: which folders use your space, click to drill down. Replaces WinDirStat/TreeSize for the "my drive is full" case. |
-| **Startup manager** | Built in: everything that starts with Windows, what each entry actually is (a program, leftover, or just an analytics ID), publisher and signature. Turn off the way Task Manager does, or remove with a backup you can restore. |
-| **Tools for your PC** | Only things Pitcrew can't do itself: vendor tools (NVIDIA App, Samsung Magician, SeaTools...), HWiNFO for temperatures, DDU for clean GPU reinstalls, and more. |
-| **Safe tweaks** | Small, single-purpose changes that can be reverted to your exact previous value (power plan, Game Mode, background game recording, mouse acceleration, transparency, MPO). Pitcrew reads the real state first, so anything already set (by you, Windows or another tool) is shown as **Already on** and is never offered again or touched. |
-| **Guides** | Step-by-step guides the findings link to: XMP/EXPO, SSD upgrade, clean driver install, Defender exclusion, RAM test and more. |
+| **Tune** | Your games, shown with their real icons. The first time a game runs, Pitcrew checks it straight away (which drive it's on, whether Defender scans it while loading, crashes, free space) and offers fixes, instead of waiting until it has learned the game's loading times. Live FPS and 1% lows while you play. **Auto-tune**: measures the game twice for a baseline, then tries performance tweaks one at a time and keeps each only if FPS or 1% lows clearly beat the normal run-to-run variation; otherwise it's put back automatically. Tweaks that need a restart are listed separately to apply and compare afterwards. |
+| **Tweaks** | 52 tweaks in six groups (FPS, latency, loading, security trade-offs, privacy, debloat): Pitcrew's own, gaming tweaks collected from tuning repos such as [valleyofdoom/PC-Tuning](https://github.com/valleyofdoom/PC-Tuning), and a vetted part of [Chris Titus Tech's winutil](https://github.com/ChrisTitusTech/winutil). Each one is labelled with what testing says (measured gains, depends on the PC, or no effect in tests), when it takes effect, and what it costs. Pitcrew records your real previous values before changing anything, and one click puts them back. Tweaks with a security cost ask first. |
+| **PC** | Your hardware at a glance, recommendations and health findings. |
+| **Overlay** | Button in the top bar. A small always-on-top box with FPS, 1% low, CPU and GPU load (and GPU temperature on NVIDIA). It doesn't take clicks, and it can't draw over exclusive-fullscreen games, so use borderless or windowed. |
+| **More** | Recommendations, Health, Game Doctor, Live monitor, Disk space, Startup manager, Community fixes, Drivers, Tools, Guides. |
+
+**What auto-tune never does:** it only tries performance tweaks that work immediately and have no security cost. Mitigations, VBS, Defender, telemetry and debloat tweaks are available in the Tweaks screen, but only when you click them.
+
+**Needs administrator:** live FPS and auto-tune read Windows' frame-timing events, which only administrators can do, and most tweaks change system settings. Pitcrew offers a "Restart as administrator" button, and the installer has an "always start as administrator" option.
 
 ## How the game watcher works
 

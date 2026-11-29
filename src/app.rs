@@ -1,4 +1,9 @@
+use crate::autotune;
+use crate::catalog::{self, Cat, Evidence, Risk};
 use crate::community;
+use crate::gameicons;
+use crate::overlay;
+use crate::stream;
 use crate::diskmap;
 use crate::monitor;
 use crate::startup;
@@ -19,6 +24,7 @@ use crate::util;
 use eframe::egui::{self, Color32, RichText};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,13 +46,18 @@ enum Msg {
     StartupDone(Result<String, String>),
     Space(Result<(PathBuf, Vec<diskmap::Entry>), String>),
     MonGpu(Option<monitor::GpuLive>),
+    CatState(Vec<String>),
+    CatDone(Result<String, String>),
+    Admin(bool),
+    FirstLook(String, Result<GameReport, String>),
+    IconsReady,
 }
 
 fn tab_from_name(n: Option<&str>) -> Tab {
     match n.unwrap_or("") {
         "recs" => Tab::Recs, "health" => Tab::Health, "game" => Tab::Game, "community" => Tab::Community, "drivers" => Tab::Drivers,
         "tools" => Tab::Tools, "tweaks" => Tab::Tweaks, "guides" => Tab::Guides,
-        "startup" => Tab::Startup, "space" => Tab::Space, "live" => Tab::Live, _ => Tab::Overview,
+        "startup" => Tab::Startup, "space" => Tab::Space, "live" => Tab::Live, "overview" => Tab::Overview, "catalog" => Tab::Tweaks, _ => Tab::Tune,
     }
 }
 
@@ -54,7 +65,7 @@ fn tab_from_name(n: Option<&str>) -> Tab {
 enum Install { WindowsUpdate, Winget(&'static str, &'static str) }
 
 #[derive(PartialEq, Clone, Copy)]
-enum Tab { Overview, Recs, Health, Game, Community, Drivers, Tools, Tweaks, Guides, Startup, Space, Live }
+enum Tab { Tune, Overview, Recs, Health, Game, Community, Drivers, Tools, Tweaks, Guides, Startup, Space, Live }
 
 pub struct App {
     demo: bool,
@@ -110,6 +121,26 @@ pub struct App {
     mon_gpu_last: Option<Instant>,
     mon_gpu_busy: bool,
     mon_step: usize,
+    game_pid: Option<u32>,
+    game_path: String,
+    live: Option<stream::Stream>,
+    overlay: Option<overlay::Overlay>,
+    overlay_right: bool,
+    tuner: Option<autotune::Tuner>,
+    tune_secs: f64,
+    cat_on: Vec<String>,
+    cat_applied: Vec<String>,
+    cat_busy: bool,
+    cat_filter: Option<Cat>,
+    cat_search: String,
+    cat_note: Option<String>,
+    cat_confirm: Option<String>,
+    is_admin: Option<bool>,
+    icons: HashMap<String, Option<egui::TextureHandle>>,
+    icons_asked: usize,
+    first_look: Option<(String, Result<GameReport, String>)>,
+    pick_game: Option<String>,
+    logo: Option<egui::TextureHandle>,
 }
 
 impl App {
@@ -136,8 +167,22 @@ impl App {
             startup: None, startup_busy: false, startup_note: None,
             space_root: None, space: None, space_busy: false, space_err: None, space_input: default_root(), space_prog: Arc::new(diskmap::Progress::default()),
             mon_sys: None, mon_live: monitor::Live::default(), mon_hist: monitor::History::default(), mon_last: None, mon_gpu_last: None, mon_gpu_busy: false, mon_step: 0,
+            game_pid: None, game_path: if demo { r"C:\Nexon\Library\maplestory\appdata\MapleStory.exe".into() } else { String::new() },
+            live: if demo { Some(stream::Stream::demo()) } else { None },
+            overlay: None, overlay_right: true, tuner: None, tune_secs: 20.0,
+            cat_on: if demo { vec!["power_high".into(), "g_hags".into(), "wu_activity".into()] } else { vec![] }, cat_applied: if demo { vec!["game_mode".into()] } else { catalog::applied() },
+            cat_busy: false, cat_filter: None, cat_search: String::new(), cat_note: None, cat_confirm: None,
+            is_admin: if demo { Some(true) } else { None }, icons: HashMap::new(), icons_asked: 0, first_look: None, pick_game: None, logo: None,
         };
         app.start_scan();
+        if !demo {
+            let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(Msg::Admin(install::is_admin()));
+                let _ = tx.send(Msg::CatState(catalog::check_all(&catalog::all(), "")));
+                ctx.request_repaint();
+            });
+        } else { app.watching = Some(("MapleStory".into(), watch::Sample::default())); app.run_first_look("MapleStory"); }
         if !no_update_check { app.check_update(); }
         app
     }
@@ -263,6 +308,11 @@ impl App {
                 Msg::StartupDone(r) => { self.startup_note = Some(match r { Ok(m) => m, Err(e) => format!("Couldn't do that: {e}") }); self.load_startup(); }
                 Msg::Space(r) => { self.space_busy = false; match r { Ok((root, list)) => { self.space_input = root.display().to_string(); self.space_root = Some(root); self.space = Some(list); } Err(e) => self.space_err = Some(e) } }
                 Msg::MonGpu(g) => { self.mon_gpu_busy = false; self.mon_live.gpu = g; }
+                Msg::CatState(v) => self.cat_on = v,
+                Msg::CatDone(r) => { self.cat_busy = false; self.cat_note = Some(match r { Ok(m) => m, Err(e) => format!("Couldn't do that: {e}") }); self.cat_applied = catalog::applied(); self.refresh_cat_state(); }
+                Msg::Admin(a) => { self.is_admin = Some(a); if a { self.restart_stream(); } }
+                Msg::FirstLook(name, r) => self.first_look = Some((name, r)),
+                Msg::IconsReady => self.icons.retain(|_, v| v.is_some()),
                 Msg::Applied(a) => self.applied = a,
                 Msg::TweakState(t) => self.tweak_on = t,
                 Msg::Deep(r) => {
@@ -290,7 +340,12 @@ impl App {
                 }
                 Msg::UpdateFailed(e) => { self.update_busy = false; self.update_note = Some(e); }
                 Msg::Watch(ev) => match ev {
-                    watch::Event::Started { name, .. } => { self.watching = Some((name, watch::Sample::default())); self.notice = None; }
+                    watch::Event::Retarget { pid } => { self.game_pid = Some(pid); self.restart_stream(); }
+                    watch::Event::Started { name, path, pid } => {
+                        self.game_pid = Some(pid); self.game_path = path; self.restart_stream();
+                        let first_time = !self.history.iter().any(|h| h.name.eq_ignore_ascii_case(&name));
+                        if first_time { self.run_first_look(&name); }
+                        self.watching = Some((name, watch::Sample::default())); self.notice = None; }
                     watch::Event::Tick { name, sample } => self.watching = Some((name, sample)),
                     watch::Event::Ended { summary, verdict } => {
                         self.watching = None;
@@ -421,14 +476,14 @@ fn show_recs(ui: &mut egui::Ui, recs: &[Rec], on: &[String]) -> Option<(Tab, Opt
     for r in recs {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 chip(ui, &format!("{:?}", r.severity).to_uppercase(), sev_color(r.severity));
                 ui.label(RichText::new(&r.title).strong());
                 let c = match r.confidence { Confidence::High => "high confidence", Confidence::Medium => "medium confidence", Confidence::Low => "low confidence" };
                 ui.label(RichText::new(c).weak().small());
             });
             ui.label(&r.detail);
-            if let Some(t) = &r.tradeoff { ui.label(RichText::new(format!("Trade-off: {t}")).color(Color32::from_rgb(230, 190, 120))); }
+            if let Some(t) = &r.tradeoff { ui.label(RichText::new(format!("Trade-off: {t}")).color(warn())); }
             ui.horizontal(|ui| {
                 if let Some(g) = r.guide { if ui.button("Open guide").clicked() { goto = Some((Tab::Guides, Some(g))); } }
                 if let Some(t) = r.tweak {
@@ -445,6 +500,8 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         DARK.store(root.visuals().dark_mode, Ordering::Relaxed);
         self.poll();
+        if let Some(o) = &self.overlay { overlay::show(root.ctx(), o.data.clone(), self.overlay_right); root.ctx().request_repaint_after(Duration::from_millis(1000)); }
+        if self.tuner.is_some() { root.ctx().request_repaint_after(Duration::from_millis(400)); }
 
         if let Some(u) = self.update.clone() {
             egui::Panel::top("update").frame(banner_frame(good())).show_inside(root, |ui| {
@@ -467,52 +524,49 @@ impl eframe::App for App {
             });
         }
 
-        egui::Panel::left("nav").resizable(false).default_size(214.0).frame(egui::Frame::new().fill(nav_bg()).inner_margin(14)).show_inside(root, |ui| {
+        egui::Panel::top("bar").frame(egui::Frame::new().fill(nav_bg()).inner_margin(egui::Margin::symmetric(12, 8))).show_inside(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Pitcrew").size(26.0).strong().color(accent_light()));
-                ui.label(RichText::new(format!("v{}", updater::VERSION)).weak().small());
+                if self.logo.is_none() { self.logo = png_texture(ui.ctx(), "pitcrew-logo", include_bytes!("../assets/pitcrew.png")); }
+                if let Some(t) = &self.logo { ui.add(egui::Image::new(t).fit_to_exact_size(egui::vec2(22.0, 22.0))); }
+                ui.label(RichText::new("Pitcrew").size(18.0).strong().color(accent_light()));
+                if let Some((name, _)) = &self.watching { chip(ui, &format!("PLAYING {}", name.to_uppercase()), good()); }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("...", |ui| {
+                        if ui.add_enabled(!self.update_busy, egui::Button::new("Check for updates")).clicked() { self.update_note = None; self.check_update(); ui.close(); }
+                        if ui.add_enabled(!self.scanning, egui::Button::new("Rescan this PC")).clicked() { self.start_scan(); ui.close(); }
+                        if self.is_admin == Some(false) && ui.button("Restart as administrator").clicked() { util::relaunch_as_admin(); }
+                        ui.label(RichText::new(format!("v{}{}", updater::VERSION, if self.demo { "  (demo data)" } else { "" })).weak().small());
+                        if let Some(n) = &self.update_note { ui.label(RichText::new(n).weak().small()); }
+                    });
+                    let on = self.overlay.is_some();
+                    if ui.add(egui::Button::selectable(on, "Overlay")).on_hover_text("Small always-on-top FPS/CPU/GPU box while you play (borderless or windowed games)").clicked() { self.toggle_overlay(); }
+                    if self.scanning || self.update_busy { ui.spinner(); }
+                });
             });
-            ui.label(RichText::new("Honest PC tuning").weak());
-            ui.add_space(14.0);
-            let bad = |r: &[Rec]| r.iter().filter(|x| x.severity >= Severity::Warn).count();
-            let recs_n = bad(&self.recs);
-            let health_n = bad(&self.health_recs);
-            nav_label(ui, "OVERVIEW");
-            self.nav(ui, Tab::Overview, "Home", 0);
-            nav_label(ui, "DIAGNOSE");
-            self.nav(ui, Tab::Recs, "Recommendations", recs_n);
-            self.nav(ui, Tab::Health, "Health", health_n);
-            self.nav(ui, Tab::Game, "Game Doctor", 0);
-            self.nav(ui, Tab::Live, "Live monitor", 0);
-            self.nav(ui, Tab::Space, "Disk space", 0);
-            nav_label(ui, "FIX");
-            self.nav(ui, Tab::Tweaks, "Safe tweaks", 0);
-            self.nav(ui, Tab::Startup, "Startup manager", 0);
-            self.nav(ui, Tab::Community, "Community fixes", 0);
-            self.nav(ui, Tab::Drivers, "Drivers", 0);
-            nav_label(ui, "LEARN");
-            self.nav(ui, Tab::Tools, "Tools for your PC", 0);
-            self.nav(ui, Tab::Guides, "Guides", 0);
-
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add_space(4.0);
-                if self.demo { ui.label(RichText::new("DEMO DATA").color(warn()).small()); }
-                if let Some((name, _)) = &self.watching { ui.label(RichText::new(format!("Watching {name}")).color(good()).small()); }
-                else if self.watch_settings.auto_watch { ui.label(RichText::new("Waiting for a game").weak().small()); }
-                if ui.add_enabled(!self.update_busy, egui::Button::new("Check for updates")).clicked() { self.update_note = None; self.check_update(); }
-                if ui.add_enabled(!self.scanning, egui::Button::new("Rescan this PC")).clicked() { self.start_scan(); }
-                if self.scanning || self.update_busy { ui.spinner(); }
-                if self.update.is_none() { if let Some(n) = &self.update_note { ui.label(RichText::new(n).weak().small()); } }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let bad_n = |r: &[Rec]| r.iter().filter(|x| x.severity >= Severity::Warn).count();
+                let pc_n = bad_n(&self.recs) + bad_n(&self.health_recs);
+                for (t, label) in [(Tab::Tune, "Tune".to_string()), (Tab::Tweaks, "Tweaks".to_string()), (Tab::Overview, if pc_n > 0 { format!("PC  {pc_n}") } else { "PC".into() })] {
+                    if ui.add(egui::Button::selectable(self.tab == t, RichText::new(label).size(15.0))).clicked() { self.tab = t; }
+                }
+                let more = [(Tab::Recs, "Recommendations"), (Tab::Health, "Health"), (Tab::Game, "Game Doctor"), (Tab::Live, "Live monitor"), (Tab::Space, "Disk space"),
+                    (Tab::Startup, "Startup manager"), (Tab::Community, "Community fixes"), (Tab::Drivers, "Drivers"), (Tab::Tools, "Tools"), (Tab::Guides, "Guides")];
+                let in_more = more.iter().find(|(t, _)| *t == self.tab).map(|(_, l)| *l);
+                ui.menu_button(RichText::new(in_more.map(|l| format!("{l} v")).unwrap_or_else(|| "More v".into())).size(15.0), |ui| {
+                    for (t, l) in more { if ui.add(egui::Button::selectable(self.tab == t, l)).clicked() { self.tab = t; ui.close(); } }
+                });
             });
         });
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(20)).show_inside(root, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(14)).show_inside(root, |ui| {
             if let Some(e) = &self.error { ui.colored_label(bad(), e); }
             let Some(si) = self.info.clone() else {
                 if self.scanning { ui.add_space(40.0); ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Reading your PC...").size(18.0)); }); }
                 return;
             };
             let (title, sub) = match self.tab {
+                Tab::Tune => ("Tune".to_string(), "Pick a game. Pitcrew checks it, measures it and keeps only the tweaks that make it faster.".into()),
                 Tab::Overview => ("Your PC".to_string(), format!("{} {}  -  {}", si.manufacturer, si.model, si.os_name())),
                 Tab::Recs => ("Recommendations".into(), "What Pitcrew would change on this PC, most important first.".into()),
                 Tab::Health => ("Health".into(), "What Windows has actually been logging, plus drive health and what is running.".into()),
@@ -520,16 +574,17 @@ impl eframe::App for App {
                 Tab::Community => ("Community fixes".into(), "Fixes people found on GitHub and forums, matched to your hardware.".into()),
                 Tab::Drivers => ("Drivers".into(), "Official sources only. Nothing installs without your confirmation.".into()),
                 Tab::Tools => ("Tools for your PC".into(), "Picked for your hardware and for what the checks found.".into()),
-                Tab::Tweaks => ("Safe tweaks".into(), "Small, single-purpose changes. Every one can be reverted.".into()),
+                Tab::Tweaks => ("Tweaks".into(), format!("{} tweaks from Pitcrew and the tuning community. Each one shows what tests say and can be put back.", catalog::all().len())),
                 Tab::Guides => ("Guides".into(), "Step by step, in plain language.".into()),
                 Tab::Startup => ("Startup manager".into(), "What starts with Windows, what each entry really is, and a safe way to turn it off.".into()),
                 Tab::Space => ("Disk space".into(), "Which folders are using your space. Read-only: nothing is deleted.".into()),
                 Tab::Live => ("Live monitor".into(), "CPU, memory and GPU right now, with throttling warnings.".into()),
             };
-            ui.label(RichText::new(title).size(26.0).strong());
+            ui.label(RichText::new(title).size(22.0).strong());
             ui.label(RichText::new(sub).weak());
             ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
+                Tab::Tune => self.tune_tab(ui, &si),
                 Tab::Overview => self.overview(ui, &si),
                 Tab::Recs => self.recs_tab(ui),
                 Tab::Health => self.health_tab(ui, &si),
@@ -540,7 +595,7 @@ impl eframe::App for App {
                 Tab::Live => self.live_tab(ui),
                 Tab::Community => self.community_tab(ui, &si),
                 Tab::Drivers => self.drivers_tab(ui),
-                Tab::Tweaks => self.tweaks_tab(ui),
+                Tab::Tweaks => self.catalog_tab(ui),
                 Tab::Guides => self.guides_tab(ui),
             });
             self.confirm_window(ui.ctx());
@@ -628,17 +683,18 @@ impl App {
         let ram_note = if si.ram_rated_mhz > 0 && si.ram_running_mhz > 0 && si.ram_running_mhz + 100 < si.ram_rated_mhz { Some(warn()) } else { None };
         let free_frac = if si.sys_size_gb > 0.0 { (si.sys_free_gb / si.sys_size_gb) as f32 } else { 1.0 };
         let disk_col = if si.sys_free_gb < 5.0 || free_frac < 0.05 { bad() } else if si.sys_free_gb < 20.0 || free_frac < 0.10 { warn() } else { good() };
-        ui.columns(3, |c| {
+        let n = if ui.available_width() < 640.0 { 1 } else { 3 };
+        ui.columns(n, |c| {
             stat_card(&mut c[0], "PROCESSOR", &si.cpu_name, &format!("{} cores / {} threads", si.cores, si.threads), None, None);
-            stat_card(&mut c[1], "MEMORY", &format!("{:.0} GB", si.ram_gb.round()), &format!("running {} MHz, rated {} MHz", si.ram_running_mhz, si.ram_rated_mhz), None, ram_note);
-            stat_card(&mut c[2], "GRAPHICS", &gpu, &si.gpus.first().map(|g| format!("driver {}", if g.driver_date.is_empty() { "date unknown" } else { &g.driver_date })).unwrap_or_default(), None, None);
+            stat_card(&mut c[1 % n], "MEMORY", &format!("{:.0} GB", si.ram_gb.round()), &format!("running {} MHz, rated {} MHz", si.ram_running_mhz, si.ram_rated_mhz), None, ram_note);
+            stat_card(&mut c[2 % n], "GRAPHICS", &gpu, &si.gpus.first().map(|g| format!("driver {}", if g.driver_date.is_empty() { "date unknown" } else { &g.driver_date })).unwrap_or_default(), None, None);
         });
         ui.add_space(8.0);
-        ui.columns(3, |c| {
+        ui.columns(n, |c| {
             stat_card(&mut c[0], "WINDOWS DRIVE", &format!("{} - {:.0} GB free", if si.sys_drive_media.is_empty() { "drive" } else { &si.sys_drive_media }, si.sys_free_gb),
                 &format!("of {:.0} GB", si.sys_size_gb), Some(((1.0 - free_frac).clamp(0.0, 1.0), disk_col)), None);
-            stat_card(&mut c[1], "WINDOWS", si.os_name(), &format!("build {}  -  power plan: {}", si.os_build, si.power_plan_name()), None, None);
-            stat_card(&mut c[2], "STARTUP", &format!("{} programs", si.startup.len()), if si.startup.len() > 12 { "more than you likely need" } else { "looks reasonable" }, None, if si.startup.len() > 12 { Some(warn()) } else { None });
+            stat_card(&mut c[1 % n], "WINDOWS", si.os_name(), &format!("build {}  -  power plan: {}", si.os_build, si.power_plan_name()), None, None);
+            stat_card(&mut c[2 % n], "STARTUP", &format!("{} programs", si.startup.len()), if si.startup.len() > 12 { "more than you likely need" } else { "looks reasonable" }, None, if si.startup.len() > 12 { Some(warn()) } else { None });
         });
         ui.add_space(10.0);
         ui.label(RichText::new("Everything stays on this PC. Driver installs only come from Windows Update or approved vendor packages, and always ask first.").weak().small());
@@ -1253,5 +1309,298 @@ impl App {
         ui.label(RichText::new("CPU temperature isn't shown: Windows doesn't give it to normal programs. Tools like HWiNFO read it with a kernel driver, which Pitcrew deliberately doesn't install.").weak().small());
         ui.add_space(4.0);
         ui.label(RichText::new("How to read it while a game runs: GPU near 100% means the graphics card is the limit (lower resolution or settings). GPU well under 100% with the game still slow points at the CPU, memory or the drive.").small());
+    }
+}
+
+fn png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(bytes).ok()?;
+    let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+    Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR))
+}
+
+fn cat_icon(c: Cat) -> &'static str {
+    match c { Cat::Fps => "⚡", Cat::Latency => "🖱", Cat::Loading => "💾", Cat::Security => "🔒", Cat::Privacy => "👁", Cat::Debloat => "🧹" }
+}
+
+fn evidence_col(e: Evidence) -> Color32 { match e { Evidence::Measured => good(), Evidence::Mixed => info(), Evidence::Placebo => muted(), Evidence::NotSpeed => muted() } }
+
+/// A coloured circle with the game's first letter, for games whose icon isn't available.
+fn letter_avatar(ui: &mut egui::Ui, name: &str, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let col = Color32::from_rgb(80 + (h % 120) as u8, 70 + ((h / 7) % 110) as u8, 150 + ((h / 13) % 100) as u8);
+    ui.painter().rect_filled(rect, 8.0, col);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, name.chars().next().unwrap_or('?').to_uppercase().to_string(), egui::FontId::proportional(size * 0.55), Color32::WHITE);
+}
+
+impl App {
+    fn restart_stream(&mut self) {
+        if self.demo { return; }
+        self.live = None;
+        let (Some(pid), Some(true)) = (self.game_pid, self.is_admin) else { self.sync_overlay(); return; };
+        match stream::Stream::start(pid) {
+            Ok(s) => self.live = Some(s),
+            Err(e) => self.cat_note = Some(format!("Live frame capture couldn't start: {e}")),
+        }
+        self.sync_overlay();
+    }
+
+    fn sync_overlay(&self) {
+        if let Some(o) = &self.overlay {
+            if let Ok(mut src) = o.source.lock() { *src = self.live.as_ref().map(|l| l.shared.clone()); }
+            if let Ok(mut d) = o.data.lock() {
+                d.game = self.watching.as_ref().map(|w| w.0.clone()).unwrap_or_default();
+                if self.live.is_none() && self.game_pid.is_some() && self.is_admin == Some(false) { d.note = Some("FPS needs Run as administrator".into()); }
+            }
+        }
+    }
+
+    fn toggle_overlay(&mut self) {
+        if self.overlay.take().is_none() { self.overlay = Some(overlay::Overlay::start(self.demo)); self.sync_overlay(); }
+    }
+
+    fn refresh_cat_state(&mut self) {
+        if self.demo { return; }
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        let dir = self.game_dir();
+        std::thread::spawn(move || { let _ = tx.send(Msg::CatState(catalog::check_all(&catalog::all(), &dir))); ctx.request_repaint(); });
+    }
+
+    fn game_dir(&self) -> String { std::path::Path::new(&self.game_path).parent().map(|p| p.display().to_string()).unwrap_or_default() }
+
+    fn run_first_look(&mut self, name: &str) {
+        let (tx, ctx, demo, n) = (self.tx.clone(), self.ctx.clone(), self.demo, name.to_string());
+        std::thread::spawn(move || { let r = game::investigate(&n, demo); let _ = tx.send(Msg::FirstLook(n, r)); ctx.request_repaint(); });
+    }
+
+    fn cat_apply(&mut self, id: String, revert: bool) {
+        let Some(t) = catalog::find(&id) else { return };
+        self.cat_busy = true;
+        self.cat_note = None;
+        let (tx, ctx, demo, dir) = (self.tx.clone(), self.ctx.clone(), self.demo, self.game_dir());
+        std::thread::spawn(move || {
+            let r = if demo { Err("this is demo data, so nothing was changed.".to_string()) } else if revert { catalog::revert(&t) } else { catalog::apply(&t, &dir) };
+            let _ = tx.send(Msg::CatDone(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Games Pitcrew knows: the one running now, then ones it has watched before.
+    fn games(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = vec![];
+        if let Some((n, _)) = &self.watching { v.push((n.clone(), self.game_path.clone())); }
+        for h in self.history.iter().rev() { if !v.iter().any(|x| x.0.eq_ignore_ascii_case(&h.name)) { v.push((h.name.clone(), h.path.clone())); } }
+        if self.demo && v.len() < 3 { for (n, p) in [("Counter-Strike 2", r"C:\Steam\cs2.exe"), ("Elden Ring", r"D:\Games\eldenring.exe")] { v.push((n.into(), p.into())); } }
+        v
+    }
+
+    fn game_icon(&mut self, ui: &mut egui::Ui, name: &str, path: &str, size: f32) {
+        if !path.is_empty() && !self.icons.contains_key(path) {
+            let f = gameicons::icon_file(path);
+            let tex = std::fs::read(&f).ok().and_then(|b| png_texture(ui.ctx(), path, &b));
+            self.icons.insert(path.to_string(), tex);
+        }
+        match self.icons.get(path).and_then(|t| t.clone()) {
+            Some(t) => { ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(size, size))); }
+            None => letter_avatar(ui, name, size),
+        }
+    }
+
+    fn ensure_icons(&mut self) {
+        let games = self.games();
+        if self.demo || games.len() == self.icons_asked { return; }
+        self.icons_asked = games.len();
+        let exes: Vec<String> = games.into_iter().map(|g| g.1).filter(|p| !p.is_empty()).collect();
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || { gameicons::extract(&exes); let _ = tx.send(Msg::IconsReady); ctx.request_repaint(); });
+    }
+
+    // ---------------- Tune ----------------
+    fn tune_tab(&mut self, ui: &mut egui::Ui, si: &SystemInfo) {
+        self.ensure_icons();
+        let games = self.games();
+        if self.pick_game.is_none() { self.pick_game = games.first().map(|g| g.0.clone()); }
+        // Game picker with real icons
+        if games.is_empty() {
+            card(ui, |ui| { ui.set_width(ui.available_width()); ui.label(RichText::new("Start a game").strong());
+                ui.label("Pitcrew spots games when they start (Steam, Epic, Battle.net, Riot, Nexon and more). Start one and it appears here, with its icon."); });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                for (n, p) in &games {
+                    let sel = self.pick_game.as_deref() == Some(n.as_str());
+                    let r = egui::Frame::new().fill(if sel { accent().gamma_multiply(0.25) } else { card_fill() }).stroke(egui::Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { accent() } else { border() }))
+                        .corner_radius(10).inner_margin(8).show(ui, |ui| {
+                            ui.set_width(92.0);
+                            ui.vertical_centered(|ui| { self.game_icon(ui, n, p, 40.0); ui.label(RichText::new(n).small().strong()); });
+                        }).response.interact(egui::Sense::click());
+                    if r.clicked() { self.pick_game = Some(n.clone()); if let Some(g) = games.iter().find(|g| &g.0 == n) { if self.watching.is_none() { self.game_path = g.1.clone(); } } }
+                }
+            });
+        }
+        let picked = self.pick_game.clone().unwrap_or_default();
+        let running = self.watching.as_ref().map_or(false, |w| w.0 == picked);
+        ui.add_space(6.0);
+
+        // First look: fixes for a game Pitcrew has never seen, available on its first run
+        if let Some((name, r)) = self.first_look.clone() {
+            if name == picked {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(format!("First look at {name}")).size(17.0).strong());
+                    match r {
+                        Err(e) => { ui.label(RichText::new(e).color(warn())); }
+                        Ok(rep) => {
+                            let recs = game::findings(&rep, si);
+                            ui.label(RichText::new("Checked on its first run, so you don't have to wait for Pitcrew to learn its loading times.").weak().small());
+                            if let Some((t, g)) = show_recs(ui, &recs, &self.cat_on) { self.tab = t; if let Some(g) = g { self.guide = g; } }
+                            let excl = rep.defender_on == Some(true) && rep.defender_excluded == Some(false);
+                            if excl && !self.cat_on.iter().any(|x| x == "g_defender_exclusion") {
+                                ui.label(RichText::new("Defender scans every file this game loads. Excluding its folder usually shortens loading on slower drives (the folder is then not scanned).").small());
+                                if ui.add_enabled(!self.cat_busy, egui::Button::new(format!("Exclude {} from Defender", self.game_dir()))).clicked() { self.cat_apply("g_defender_exclusion".into(), false); }
+                            }
+                            if recs.is_empty() && !excl { ui.label(RichText::new("Nothing about where or how this game is installed is holding it back.").color(good())); }
+                        }
+                    }
+                });
+            }
+        } else if running && !self.demo {
+            if ui.button(format!("Check {picked} now")).clicked() { self.run_first_look(&picked); }
+        }
+
+        // Live numbers
+        if let Some(l) = &self.live {
+            let sh = l.shared.clone();
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(sh.fps_now().map(|f| format!("{f:.0} FPS")).unwrap_or_else(|| "-- FPS".into())).size(24.0).strong().color(good()));
+                    if let Some(st) = sh.recent(10.0) { ui.label(RichText::new(format!("1% low {:.0}  -  {} stutters in the last 10 s", st.low1_fps, st.stutters)).weak()); }
+                });
+                if let Some(e) = sh.error.lock().ok().and_then(|e| e.clone()) { ui.colored_label(warn(), e); }
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        } else if running {
+            card(ui, |ui| { ui.set_width(ui.available_width());
+                ui.label(if self.is_admin == Some(false) { "Live FPS and auto-tune need Pitcrew running as administrator (Windows only lets admins read frame timings)." } else { "Starting live frame capture..." });
+                if self.is_admin == Some(false) && ui.button("Restart as administrator").clicked() { util::relaunch_as_admin(); } });
+        }
+
+        // Auto-tune
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Auto-tune").size(17.0).strong());
+            let busy = self.tuner.as_ref().map_or(false, |t| !t.status.lock().map(|s| s.done).unwrap_or(true));
+            if let Some(t) = &self.tuner {
+                let st = t.status.lock().map(|s| s.clone()).unwrap_or_default();
+                ui.add(egui::ProgressBar::new(st.progress).show_percentage());
+                ui.label(RichText::new(if st.seconds_left > 0.5 { format!("{}  -  {:.0} s, keep playing the same spot", st.phase, st.seconds_left) } else { st.phase.clone() }).strong());
+                if let (Some(b), Some(n)) = (st.baseline, st.noise_pct) { ui.label(RichText::new(format!("Your normal: {:.0} FPS average, {:.0} FPS 1% low (runs differ by {:.1}%)", b.0, b.1, n)).weak().small()); }
+                for step in &st.steps {
+                    ui.horizontal_wrapped(|ui| {
+                        match step.kept { Some(true) => chip(ui, "KEPT", good()), Some(false) => chip(ui, "PUT BACK", muted()), None => { ui.spinner(); } }
+                        ui.label(RichText::new(&step.name).strong());
+                    });
+                    if !step.note.is_empty() { ui.label(RichText::new(&step.note).small()); }
+                }
+                if let Some(e) = &st.error { ui.colored_label(warn(), e); }
+                if busy { if ui.button("Stop (puts back the tweak being tested)").clicked() { t.cancel.store(true, Ordering::Relaxed); } }
+                else if ui.button("Close").clicked() { self.tuner = None; self.cat_applied = catalog::applied(); self.refresh_cat_state(); }
+            } else {
+                let n = catalog::all().iter().filter(|t| t.auto && !self.cat_on.contains(&t.id)).count();
+                ui.label(format!("Measures {picked} for a baseline, then tries {n} performance tweaks one at a time. Each is kept only if FPS or 1% lows clearly improve; otherwise it's put back automatically. Security and privacy tweaks are never touched."));
+                ui.horizontal(|ui| {
+                    ui.label("Seconds per measurement");
+                    ui.add(egui::Slider::new(&mut self.tune_secs, 15.0..=60.0).step_by(5.0));
+                });
+                ui.label(RichText::new(format!("Takes about {:.0} minutes. Play the same spot the whole time: stand still in a busy area, or loop the game's benchmark.", ((n + 2) as f64 * (self.tune_secs + 4.0)) / 60.0)).weak().small());
+                let ready = running && self.live.is_some();
+                if ui.add_enabled(ready && n > 0, egui::Button::new(RichText::new(format!("Auto-tune {picked}")).strong())).clicked() {
+                    let src = self.live.as_ref().map(|l| l.shared.clone()).unwrap();
+                    let cands: Vec<catalog::Tw> = catalog::all().into_iter().filter(|t| t.auto).collect();
+                    self.tuner = Some(autotune::start(picked.clone(), self.game_dir(), src, cands, self.tune_secs, self.demo));
+                }
+                if !running { ui.label(RichText::new(format!("Start {picked} to auto-tune it.")).weak().small()); }
+            }
+        });
+
+        // Restart batch: tweaks that can only be measured after a game or PC restart
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Needs a restart to test").strong());
+            ui.label(RichText::new("These only take effect after restarting the game or the PC, so auto-tune can't try them one by one. Apply the ones you want here, restart, then auto-tune again to compare with your saved numbers.").weak().small());
+            for t in catalog::all().into_iter().filter(|t| !t.auto && t.id != "mpo_off" && matches!(t.cat, Cat::Fps | Cat::Latency) && t.risk < Risk::High && matches!(t.evidence, Evidence::Measured | Evidence::Mixed) && matches!(t.effect, catalog::Effect::Reboot | catalog::Effect::GameRestart)) {
+                self.tweak_row(ui, &t);
+            }
+        });
+        if let Some(n) = &self.cat_note { ui.colored_label(info(), n); }
+    }
+
+    // ---------------- Tweaks catalog ----------------
+    fn tweak_row(&mut self, ui: &mut egui::Ui, t: &catalog::Tw) {
+        let on = self.cat_on.contains(&t.id);
+        let mine = self.cat_applied.contains(&t.id);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(cat_icon(t.cat)).size(15.0));
+            let head = ui.label(RichText::new(&t.name).strong());
+            head.on_hover_text(format!("{}\n\nCost: {}\nSource: {}", t.what, if t.cost.is_empty() { "-" } else { &t.cost }, t.source.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if mine && !t.one_way {
+                    if ui.add_enabled(!self.cat_busy, egui::Button::new("Undo")).clicked() { self.cat_apply(t.id.clone(), true); }
+                } else if on {
+                    chip(ui, "ALREADY ON", good());
+                } else if ui.add_enabled(!self.cat_busy, egui::Button::new(if t.one_way { "Run" } else { "Apply" })).clicked() {
+                    if t.risk == Risk::High { self.cat_confirm = Some(t.id.clone()); } else { self.cat_apply(t.id.clone(), false); }
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            chip(ui, &t.evidence.label().to_uppercase(), evidence_col(t.evidence));
+            ui.label(RichText::new(t.effect.label()).weak().small());
+            if t.risk == Risk::High { chip(ui, "SECURITY COST", bad()); } else if t.risk == Risk::Medium { chip(ui, "TRADE-OFF", warn()); }
+            if mine { chip(ui, "APPLIED BY PITCREW", accent()); }
+        });
+        ui.add_space(4.0);
+    }
+
+    fn catalog_tab(&mut self, ui: &mut egui::Ui) {
+        if let Some(n) = &self.cat_note { ui.colored_label(info(), n); }
+        if self.is_admin == Some(false) {
+            ui.horizontal_wrapped(|ui| { ui.label(RichText::new("Most tweaks change system settings and need administrator rights.").color(warn()).small());
+                if ui.small_button("Restart as administrator").clicked() { util::relaunch_as_admin(); } });
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(egui::Button::selectable(self.cat_filter.is_none(), "All")).clicked() { self.cat_filter = None; }
+            for c in Cat::ALL { if ui.add(egui::Button::selectable(self.cat_filter == Some(c), format!("{} {}", cat_icon(c), c.label()))).clicked() { self.cat_filter = Some(c); } }
+        });
+        ui.add(egui::TextEdit::singleline(&mut self.cat_search).hint_text("Search tweaks").desired_width(f32::INFINITY));
+        ui.label(RichText::new("Green = measured gains in tests, blue = depends on the PC, grey = tests found no speed effect (included because people ask for them). Hover a name for details and the source.").weak().small());
+        ui.add_space(4.0);
+        let q = self.cat_search.to_lowercase();
+        let all = catalog::all();
+        for c in Cat::ALL {
+            if self.cat_filter.map_or(false, |f| f != c) { continue; }
+            let list: Vec<&catalog::Tw> = all.iter().filter(|t| t.cat == c && (q.is_empty() || t.name.to_lowercase().contains(&q) || t.what.to_lowercase().contains(&q))).collect();
+            if list.is_empty() { continue; }
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("{} {}  ({})", cat_icon(c), c.label(), list.len())).size(16.0).strong());
+                ui.add_space(4.0);
+                for t in list { self.tweak_row(ui, t); }
+            });
+        }
+        if let Some(id) = self.cat_confirm.clone() {
+            if let Some(t) = catalog::find(&id) {
+                let mut open = true;
+                egui::Window::new(format!("Apply: {}?", t.name)).collapsible(false).resizable(false).open(&mut open).show(ui.ctx(), |ui| {
+                    ui.label(&t.what);
+                    ui.colored_label(bad(), &t.cost);
+                    ui.label(RichText::new("You can undo it from this list. It takes effect after a restart.").weak());
+                    ui.horizontal(|ui| {
+                        if ui.button("Apply anyway").clicked() { self.cat_confirm = None; self.cat_apply(id.clone(), false); }
+                        if ui.button("Cancel").clicked() { self.cat_confirm = None; }
+                    });
+                });
+                if !open { self.cat_confirm = None; }
+            } else { self.cat_confirm = None; }
+        }
     }
 }

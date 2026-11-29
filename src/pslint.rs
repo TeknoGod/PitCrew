@@ -29,6 +29,7 @@ pub fn all_scripts() -> Vec<(String, String)> {
         let _ = crate::startup::remove("User", "x");
         let _ = crate::startup::restore("User", "x");
     }));
+    add("icons", capture(|| { crate::gameicons::extract(&["C:\\pslint-nonexistent.exe".to_string()]); }));
     let all = crate::catalog::all();
     add("catalog-engine", capture(|| {
         if let Some(t) = all.iter().find(|t| !t.reg.is_empty()) { let _ = crate::catalog::apply(t, "C:\\Games"); }
