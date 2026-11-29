@@ -37,7 +37,7 @@ pub struct Health {
 
 const HEALTH_PS: &str = r##"
 $ErrorActionPreference='SilentlyContinue'
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
+try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}
 $since=(Get-Date).AddDays(-30)
 function Cnt($flt){ try { @(Get-WinEvent -FilterHashtable $flt -ErrorAction Stop).Count } catch { 0 } }
 $gpu =Cnt @{LogName='System';ProviderName='Display';Id=4101;StartTime=$since}
@@ -66,6 +66,7 @@ $trim=((fsutil behavior query DisableDeleteNotify 2>$null | Out-String) -match '
 $os=Get-CimInstance Win32_OperatingSystem
 $up=[math]::Round(((Get-Date)-$os.LastBootUpTime).TotalDays,1)
 $pend=((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'))
+$ErrorActionPreference='Continue'
 [pscustomobject]@{
  gpu_resets=$gpu; whea=$whea; disk_errors=$dsk; unexpected_shutdowns=$ks; bugchecks=$bc; crashes=$crash; disks=$disks;
  top_ram=$ram; top_cpu=$cpu; changes=@($changes | Where-Object { $_ } | Sort-Object date -Descending);
@@ -95,7 +96,7 @@ fn fo(v: &Value, k: &str) -> Option<f64> {
 }
 
 pub fn from_json(text: &str) -> Result<Health, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("could not read health output: {e}"))?;
+    let v: Value = crate::scan::parse_output(text, "health check")?;
     let b = |k: &str| matches!(v.get(k), Some(Value::Bool(true)));
     Ok(Health {
         gpu_resets: f(&v, "gpu_resets") as u32,

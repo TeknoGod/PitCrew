@@ -4,7 +4,7 @@ use serde_json::Value;
 
 const SCAN_PS: &str = r#"
 $ErrorActionPreference='SilentlyContinue'
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
+try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}
 $cpu=Get-CimInstance Win32_Processor | Select-Object -First 1
 $os=Get-CimInstance Win32_OperatingSystem
 $cs=Get-CimInstance Win32_ComputerSystem
@@ -21,6 +21,7 @@ $plan=(powercfg /getactivescheme 2>$null | Out-String)
 $guid=''
 if($plan -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})'){ $guid=$Matches[1].ToLower() }
 $problems=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | ForEach-Object { [pscustomobject]@{name=$_.Name;code=$_.ConfigManagerErrorCode} })
+$ErrorActionPreference='Continue'
 [pscustomobject]@{
  os_caption=$os.Caption; os_build=[int]$os.BuildNumber; manufacturer=$cs.Manufacturer; model=$cs.Model;
  chassis=@($enc.ChassisTypes);
@@ -73,8 +74,20 @@ pub(crate) fn items<'a>(v: &'a Value, k: &str) -> Vec<&'a Value> {
     }
 }
 
+/// Parse PowerShell's JSON, and when that fails say WHY in words a person can act on or report.
+pub(crate) fn parse_output(text: &str, what: &str) -> Result<Value, String> {
+    let t = text.trim().trim_start_matches('\u{feff}');
+    if t.is_empty() {
+        return Err(format!("The {what} returned no data. PowerShell may be blocked (antivirus, group policy) or a Windows component it reads is unavailable. Try running Pitcrew as administrator."));
+    }
+    serde_json::from_str(t).map_err(|e| {
+        let head: String = t.chars().take(300).collect();
+        format!("Could not read the {what} output ({e}). PowerShell said: {head}")
+    })
+}
+
 pub fn from_json(text: &str) -> Result<SystemInfo, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("could not read scan output: {e}"))?;
+    let v: Value = parse_output(text, "scan")?;
     let laptop_types = [8.0, 9.0, 10.0, 11.0, 14.0, 30.0, 31.0, 32.0];
     let is_laptop = match v.get("chassis") {
         Some(Value::Array(a)) => a.iter().any(|x| x.as_f64().map_or(false, |n| laptop_types.contains(&n))),
@@ -131,5 +144,20 @@ mod tests {
         let si = from_json(r#"{"os_build":19045,"cpu_name":null,"gpus":{"name":"X"},"chassis":8}"#).unwrap();
         assert!(si.is_win10() && si.is_laptop);
         assert_eq!(si.gpus.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+    #[test]
+    fn empty_output_gives_a_useful_message() {
+        let e = from_json("").unwrap_err();
+        assert!(e.contains("returned no data") && e.contains("administrator"), "{e}");
+    }
+    #[test]
+    fn garbage_output_is_quoted_back() {
+        let e = from_json("Get-Foo : something broke").unwrap_err();
+        assert!(e.contains("something broke"), "{e}");
     }
 }

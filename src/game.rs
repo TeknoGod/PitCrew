@@ -46,7 +46,7 @@ pub fn clean_query(input: &str) -> Option<String> {
 
 const GAME_PS: &str = r##"
 $ErrorActionPreference='SilentlyContinue'
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
+try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}
 $q=$env:PITCREW_APP
 $p=@(Get-Process | Where-Object { $_.ProcessName -like "*$q*" })
 $path=''
@@ -92,6 +92,7 @@ if($p.Count -gt 0){
   }
   $sample=[pscustomobject]@{seconds=(($n-1)*2);game_cores=[math]::Round($a.cpu/$n,2);game_ram_mb=[math]::Round($a.ram/$n);game_read_mbs=[math]::Round($a.rd/$n,1);game_write_mbs=[math]::Round($a.wr/$n,1);disk_busy_pct=[math]::Round($a.disk/$n);defender_cores=[math]::Round($a.def/$n,2);ram_free_mb=[math]::Round($a.free/$n)}
 }
+$ErrorActionPreference='Continue'
 [pscustomobject]@{ running=($p.Count -gt 0); path=$path; drive=$dl; media=$media; free_gb=$free; size_gb=$size; crash_count=$crashCount; crash_dates=$crashDates; defender_on=$defOn; defender_excluded=$excl; sample=$sample } | ConvertTo-Json -Depth 5 -Compress
 "##;
 
@@ -102,7 +103,7 @@ pub const DEMO_GAME: &str = r#"{"running":true,"path":"D:\\Games\\MapleStory\\Ma
 fn opt_bool(v: &Value, k: &str) -> Option<bool> { v.get(k).and_then(|x| x.as_bool()) }
 
 pub fn from_json(query: &str, text: &str) -> Result<GameReport, String> {
-    let v: Value = serde_json::from_str(text.trim()).map_err(|e| format!("could not read game scan: {e}"))?;
+    let v: Value = crate::scan::parse_output(text, "game scan")?;
     let sample = v.get("sample").filter(|x| x.is_object()).map(|x| Sample {
         seconds: f(x, "seconds") as u32, game_cores: f(x, "game_cores"), game_ram_mb: f(x, "game_ram_mb"),
         game_read_mbs: f(x, "game_read_mbs"), game_write_mbs: f(x, "game_write_mbs"), disk_busy_pct: f(x, "disk_busy_pct"),

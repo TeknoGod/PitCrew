@@ -1,5 +1,4 @@
 use std::process::{Command, Stdio};
-use std::io::Write;
 
 /// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
 pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -32,17 +31,31 @@ pub fn parse_date(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d))
 }
 
-/// Run a PowerShell script (fed through stdin, so no quoting problems). Windows only.
+/// Run a PowerShell script. Windows only.
 pub fn run_ps(script: &str) -> Result<String, String> { run_ps_env(script, &[]) }
 
 /// Same, but values reach the script as environment variables ($env:NAME), never pasted into the script text.
+/// The script goes through a temporary .ps1 file (UTF-8 with BOM), which behaves the same on every Windows setup,
+/// unlike feeding PowerShell line by line through stdin.
 pub fn run_ps_env(script: &str, env: &[(&str, &str)]) -> Result<String, String> {
     if !cfg!(windows) {
         return Err("This action only works on Windows.".into());
     }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let file = std::env::temp_dir().join(format!("pitcrew-{}-{}.ps1", std::process::id(), nanos));
+    let mut body = vec![0xEF, 0xBB, 0xBF];
+    body.extend_from_slice(script.as_bytes());
+    std::fs::write(&file, body).map_err(|e| format!("could not write a temporary script: {e}"))?;
+    let result = run_file(&file, env);
+    let _ = std::fs::remove_file(&file);
+    result
+}
+
+fn run_file(file: &std::path::Path, env: &[(&str, &str)]) -> Result<String, String> {
     let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"])
-        .stdin(Stdio::piped())
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(file)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (k, v) in env { cmd.env(k, v); }
@@ -51,20 +64,13 @@ pub fn run_ps_env(script: &str, env: &[(&str, &str)]) -> Result<String, String> 
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().map_err(|e| format!("could not start PowerShell: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
-        .write_all(script.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let out = cmd.output().map_err(|e| format!("could not start PowerShell: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).trim_start_matches('\u{feff}').trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if out.status.success() && stderr.is_empty() {
-        Ok(stdout)
+    if !stdout.is_empty() && out.status.success() {
+        Ok(stdout) // warnings on stderr must not be glued onto the data
     } else if out.status.success() {
-        Ok(format!("{stdout}\n{stderr}").trim().to_string())
+        if stderr.is_empty() { Ok(stdout) } else { Err(stderr) }
     } else {
         Err(if stderr.is_empty() { stdout } else { stderr })
     }
