@@ -31,6 +31,22 @@ pub fn parse_date(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d))
 }
 
+/// PowerShell helper: HDD or SSD for a physical disk, even when Windows reports MediaType as "Unspecified".
+pub const MEDIA_FN: &str = r##"
+function MediaOf($pd){
+  if(-not $pd){ return '' }
+  $m=[string]$pd.MediaType
+  if($m -eq 'HDD' -or $m -eq 'SSD' -or $m -eq 'SCM'){ return $m }
+  if([string]$pd.BusType -eq 'NVMe'){ return 'SSD' }
+  if($null -ne $pd.SpindleSpeed){
+    $sp=[uint64]$pd.SpindleSpeed
+    if($sp -eq 0){ return 'SSD' }
+    if($sp -lt 4294967295){ return 'HDD' }
+  }
+  return ''
+}
+"##;
+
 /// Run a PowerShell script. Windows only.
 pub fn run_ps(script: &str) -> Result<String, String> { run_ps_env(script, &[]) }
 

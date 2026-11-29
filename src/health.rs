@@ -49,7 +49,7 @@ $crash=@()
 try { $ev=Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='Application Error','Application Hang';StartTime=$since} -MaxEvents 500 -ErrorAction Stop
   $crash=@($ev | ForEach-Object { $_.Properties[0].Value } | Group-Object | Sort-Object Count -Descending | Select-Object -First 8 | ForEach-Object { [pscustomobject]@{app=$_.Name;count=$_.Count} }) } catch {}
 $disks=@(Get-PhysicalDisk | ForEach-Object { $d=$_; $r=$d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
-  [pscustomobject]@{name=$d.FriendlyName;media=[string]$d.MediaType;health=[string]$d.HealthStatus;wear=$r.Wear;temp=$r.Temperature;read_errors=$r.ReadErrorsTotal;hours=$r.PowerOnHours} })
+  [pscustomobject]@{name=$d.FriendlyName;media=(MediaOf $d);health=[string]$d.HealthStatus;wear=$r.Wear;temp=$r.Temperature;read_errors=$r.ReadErrorsTotal;hours=$r.PowerOnHours} })
 $ram=@(Get-Process | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{name=$_.Name;ram_mb=[math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum)/1MB)} } | Sort-Object ram_mb -Descending | Select-Object -First 8)
 $cpu=@(Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } | Group-Object { $_.Name -replace '#\d+$','' } |
   ForEach-Object { [pscustomobject]@{name=$_.Name;cpu_cores=[math]::Round((($_.Group | Measure-Object PercentProcessorTime -Sum).Sum)/100,2)} } | Sort-Object cpu_cores -Descending | Select-Object -First 8)
@@ -120,7 +120,7 @@ pub fn from_json(text: &str) -> Result<Health, String> {
 
 pub fn scan(demo: bool) -> Result<Health, String> {
     if demo || !cfg!(windows) { return from_json(DEMO_HEALTH); }
-    from_json(&run_ps(HEALTH_PS)?)
+    from_json(&run_ps(&format!("{}{}", crate::util::MEDIA_FN, HEALTH_PS))?)
 }
 
 /// Turn raw counts into plain-language findings. Event counts are facts; the causes listed are possibilities, and the text says so.

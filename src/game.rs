@@ -59,7 +59,7 @@ if(-not $path){
 $dl=''; if($path -match '^([A-Za-z]):'){ $dl=$Matches[1].ToUpper() }
 $media=''; $free=0; $size=0
 if($dl){
-  try { $media=[string](Get-Partition -DriveLetter $dl | Get-Disk | Get-PhysicalDisk).MediaType } catch {}
+  try { $media=MediaOf (Get-Partition -DriveLetter $dl | Get-Disk | Get-PhysicalDisk | Select-Object -First 1) } catch {}
   $v=Get-PSDrive -Name $dl; if($v){ $free=[math]::Round($v.Free/1GB,1); $size=[math]::Round(($v.Used+$v.Free)/1GB,1) }
 }
 $crashDates=@(); $crashCount=0
@@ -127,7 +127,7 @@ pub fn from_json(query: &str, text: &str) -> Result<GameReport, String> {
 pub fn investigate(query: &str, demo: bool) -> Result<GameReport, String> {
     let q = clean_query(query).ok_or("Type the program's name (letters and numbers only), for example MapleStory.")?;
     if demo || !cfg!(windows) { return from_json(&q, DEMO_GAME); }
-    from_json(&q, &run_ps_env(GAME_PS, &[("PITCREW_APP", &q)])?)
+    from_json(&q, &run_ps_env(&format!("{}{}", crate::util::MEDIA_FN, GAME_PS), &[("PITCREW_APP", &q)])?)
 }
 
 pub fn findings(r: &GameReport, si: &SystemInfo) -> Vec<Rec> {
@@ -146,6 +146,10 @@ pub fn findings(r: &GameReport, si: &SystemInfo) -> Vec<Rec> {
             else { "Loading screens are mostly disk reads, and a hard drive is many times slower than an SSD for that. An SSD is the biggest upgrade for load times.".to_string() });
         x.guide = Some(if other_ssd { "free_space" } else { "ssd" });
         out.push(x);
+    }
+    if !r.drive.is_empty() && r.drive_media.is_empty() {
+        out.push(rec("game_media_unknown", Info, High, &format!("Couldn't tell whether drive {}: is an SSD or a hard drive", r.drive),
+            "Windows didn't report the drive type, which is common with some USB, RAID and older drivers. Open CrystalDiskInfo (Tools tab) to see it. If it is a hard drive, slow loading is expected and an SSD fixes it.".into()));
     }
     if r.drive_size_gb > 0.0 && (r.drive_free_gb < 15.0 || r.drive_free_gb / r.drive_size_gb < 0.10) {
         out.push(rec("game_drive_full", Warn, High, &format!("The game's drive is nearly full ({:.0} GB free of {:.0} GB)", r.drive_free_gb, r.drive_size_gb),
@@ -190,7 +194,7 @@ pub fn findings(r: &GameReport, si: &SystemInfo) -> Vec<Rec> {
     if r.defender_excluded.is_none() && r.defender_on == Some(true) {
         out.push(rec("game_excl_unknown", Info, High, "Couldn't read Defender's exclusions", "Run Pitcrew as administrator to see whether the game folder is already excluded.".into()));
     }
-    if out.iter().all(|x| x.severity <= Info) {
+    if r.sample.is_some() && out.iter().all(|x| x.severity <= Info) {
         out.push(rec("game_none", Info, Medium, "Nothing on this PC explains it",
             "If nothing here stands out, the cause may not be your PC. For an online game, long loads are often the game's servers or a patch. If you can, ask whether others have the same problem right now, then try a real restart and a repair/verify in the game's launcher.".into()));
     }
@@ -224,6 +228,14 @@ mod tests {
         let mut r = from_json("MapleStory", DEMO_GAME).unwrap();
         r.defender_excluded = Some(true);
         assert!(!findings(&r, &si).iter().any(|x| x.id == "game_defender"));
+    }
+    #[test]
+    fn not_running_does_not_claim_nothing_is_wrong() {
+        let si = si_from_json(DEMO_JSON).unwrap();
+        let r = from_json("MapleStory", r#"{"running":false,"path":"G:\\Steam\\MapleStory","drive":"G","media":"","free_gb":173,"size_gb":930,"crash_count":1,"crash_dates":"2026-11-29"}"#).unwrap();
+        let ids: Vec<_> = findings(&r, &si).iter().map(|x| x.id).collect();
+        assert!(!ids.contains(&"game_none"), "{ids:?}");
+        assert!(ids.contains(&"game_not_running") && ids.contains(&"game_media_unknown"), "{ids:?}");
     }
     #[test]
     fn not_found() {

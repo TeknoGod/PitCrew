@@ -12,9 +12,9 @@ $enc=Get-CimInstance Win32_SystemEnclosure
 $mem=@(Get-CimInstance Win32_PhysicalMemory)
 $gpus=@(Get-CimInstance Win32_VideoController | ForEach-Object {
   [pscustomobject]@{name=$_.Name;driver_version=$_.DriverVersion;driver_date=$(if($_.DriverDate){$_.DriverDate.ToString('yyyy-MM-dd')}else{''});vram_mb=[math]::Round($_.AdapterRAM/1MB)} })
-$disks=@(Get-PhysicalDisk | ForEach-Object { [pscustomobject]@{name=$_.FriendlyName;media=[string]$_.MediaType;size_gb=[math]::Round($_.Size/1GB,1)} })
+$disks=@(Get-PhysicalDisk | ForEach-Object { [pscustomobject]@{name=$_.FriendlyName;media=(MediaOf $_);size_gb=[math]::Round($_.Size/1GB,1)} })
 $sysmedia=''
-try { $sysmedia=[string](Get-Partition -DriveLetter ($env:SystemDrive.Substring(0,1)) | Get-Disk | Get-PhysicalDisk).MediaType } catch {}
+try { $sysmedia=MediaOf (Get-Partition -DriveLetter ($env:SystemDrive.Substring(0,1)) | Get-Disk | Get-PhysicalDisk | Select-Object -First 1) } catch {}
 $vol=Get-PSDrive -Name ($env:SystemDrive.Substring(0,1))
 $startup=@(Get-CimInstance Win32_StartupCommand | ForEach-Object { [pscustomobject]@{name=$_.Name;command=$_.Command} })
 $plan=(powercfg /getactivescheme 2>$null | Out-String)
@@ -124,7 +124,7 @@ pub fn scan(demo: bool) -> Result<SystemInfo, String> {
     if demo || !cfg!(windows) {
         return from_json(DEMO_JSON);
     }
-    from_json(&run_ps(SCAN_PS)?)
+    from_json(&run_ps(&format!("{}{}", crate::util::MEDIA_FN, SCAN_PS))?)
 }
 
 #[cfg(test)]

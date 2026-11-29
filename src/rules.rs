@@ -80,7 +80,9 @@ pub fn evaluate(si: &SystemInfo) -> Vec<Rec> {
     if si.sys_size_gb > 0.0 {
         let pct = si.sys_free_gb / si.sys_size_gb * 100.0;
         if si.sys_free_gb < 20.0 || pct < 10.0 {
-            let mut r = rec("low_disk", Severity::Warn, Confidence::High, "System drive is nearly full",
+            let critical = si.sys_free_gb < 5.0 || pct < 5.0;
+            let mut r = rec("low_disk", if critical { Severity::Important } else { Severity::Warn }, Confidence::High,
+                if critical { "System drive is almost completely full" } else { "System drive is nearly full" },
                 format!("Only {:.0} GB ({:.0}%) free. Windows needs room for updates, the page file and temp files; a full drive slows everything down.", si.sys_free_gb, pct));
             r.tweak = Some("temp_clean");
             r.guide = Some("free_space");
@@ -195,5 +197,13 @@ mod tests {
             if let Some(g) = r.guide { assert!(guides::find(g).is_some(), "missing guide {g}"); }
             if let Some(t) = r.tweak { assert!(tweaks::find(t).is_some(), "missing tweak {t}"); }
         }
+    }
+
+    #[test]
+    fn two_gb_free_is_important() {
+        let si = SystemInfo { sys_free_gb: 2.0, sys_size_gb: 100.0, ..Default::default() };
+        let r = evaluate(&si);
+        let d = r.iter().find(|x| x.id == "low_disk").unwrap();
+        assert_eq!(d.severity, Severity::Important);
     }
 }
