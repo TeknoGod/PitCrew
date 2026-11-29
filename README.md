@@ -17,6 +17,12 @@ Uninstalling removes the program but leaves your game history and settings in `%
 
 Pitcrew checks GitHub for new releases when it starts and shows an **Update now** button. It only installs a download that comes from this repo's releases **and** matches the SHA-256 checksum GitHub published for it. Use `--no-update-check` to turn the check off.
 
+## First launch and the website
+
+The first time Pitcrew opens it asks three things: why you're here, what you want out of it (more FPS, less stutter, faster loading, less clutter, or a game that got slow) and how far tweaks may go (safe, balanced or everything). That decides what the Tweaks screen shows first and which tab you land on. You can change it later in Tweaks.
+
+A one-page site lives in [`docs/`](docs/index.html). To publish it, open the repo's *Settings > Pages* and choose *Deploy from a branch*, branch `main`, folder `/docs`.
+
 ## What it does
 
 Pitcrew opens as a small window (about 480 x 800) with three main screens and a *More* menu.
@@ -24,7 +30,7 @@ Pitcrew opens as a small window (about 480 x 800) with three main screens and a 
 | Screen | What you get |
 |---|---|
 | **Tune** | Your games, shown with their real icons. The first time a game runs, Pitcrew checks it straight away (which drive it's on, whether Defender scans it while loading, crashes, free space) and offers fixes, instead of waiting until it has learned the game's loading times. Live FPS and 1% lows while you play. **Auto-tune**: tests each instant performance tweak in three alternating rounds (without, with, with, without...) and keeps it only if the game is faster in every round, so the big moment-to-moment swings of online games cancel out. It also spots a frame cap (V-Sync or a game limit), where only the 1% lows can improve. Tweaks that need a restart are listed separately to apply and compare afterwards. |
-| **Tweaks** | 53 tweaks in six groups (FPS, latency, loading, security trade-offs, privacy, debloat): Pitcrew's own, gaming tweaks collected from tuning repos such as [valleyofdoom/PC-Tuning](https://github.com/valleyofdoom/PC-Tuning), and a vetted part of [Chris Titus Tech's winutil](https://github.com/ChrisTitusTech/winutil). Each one is labelled with what testing says (measured gains, depends on the PC, or no effect in tests), when it takes effect, and what it costs. Pitcrew records your real previous values before changing anything, and one click puts them back. Tweaks with a security cost ask first. |
+| **Tweaks** | 85 tweaks in six groups (FPS, latency, loading, security trade-offs, privacy, debloat): Pitcrew's own, gaming tweaks collected from tuning repos such as [valleyofdoom/PC-Tuning](https://github.com/valleyofdoom/PC-Tuning), and a vetted part of [Chris Titus Tech's winutil](https://github.com/ChrisTitusTech/winutil). They are ranked by FPS gain, each with Enable and Disable. A gain measured by Pitcrew's own auto-tune on your PC comes first; otherwise a range published elsewhere is shown, named and marked as a claim that wasn't measured on your PC. Each one is labelled with what testing says (measured gains, depends on the PC, or no effect in tests), when it takes effect, and what it costs. Pitcrew records your real previous values before changing anything, and one click puts them back. Tweaks with a security cost ask first. |
 | **Restarts** | Every tweak says whether it works instantly or needs the game or PC restarted. Changes waiting for a restart are listed in a banner with a *Restart now* button. |
 | **PC** | Your hardware at a glance, recommendations and health findings. |
 | **Overlay** | Button in the top bar. A small always-on-top box with FPS, 1% low, CPU and GPU load (and GPU temperature on NVIDIA). It doesn't take clicks, and it can't draw over exclusive-fullscreen games, so use borderless or windowed. |
@@ -57,7 +63,7 @@ Pitcrew never injects code into a game and never reads its memory. Even so, some
 Pitcrew's advice is checked against careful public sources rather than "optimizer" folklore, and it says when a claim is only a source's own estimate:
 
 - [valleyofdoom/PC-Tuning](https://github.com/valleyofdoom/PC-Tuning): evidence-oriented, and repeatedly says to benchmark each change. This is why Pitcrew has a *measure first* guide and a before/after capture instead of promising FPS.
-- [Evetech's gaming guide](https://www.evetech.co.za/optimize-windows-11-gaming/e/3784): separates tweaks that move FPS from placebos. Its FPS figures are the shop's own workshop claims, not independent tests, so Pitcrew doesn't repeat them as promises.
+- [Evetech's gaming guide](https://www.evetech.co.za/optimize-windows-11-gaming/e/3784): separates tweaks that move FPS from placebos. Its FPS figures are the shop's own workshop claims, not independent tests, so Pitcrew shows them only as named claims, never as measured results.
 - [Windows Central's 21 gaming tweaks](https://www.windowscentral.com/microsoft/windows-11/my-top-21-ways-to-improve-windows-11-to-increase-gaming-performance-without-hardware-upgrade): the per-game GPU, storage, startup and driver advice.
 
 What Pitcrew **deliberately does not do**: disable telemetry or services, apply registry "ultra performance" packs, run debloat scripts, turn off Defender, or "clean" RAM. Published testing found no measurable FPS effect from these, and some break Windows Update or the Store. The *Tweaks that don't help* guide explains each one.

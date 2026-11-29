@@ -226,24 +226,35 @@ pub fn save_history(file: &std::path::Path, all: &[Summary]) {
 pub fn history_file() -> PathBuf { data_dir().join("sessions.json") }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Settings { pub auto_watch: bool, pub extra: Vec<String>, pub experimental: bool, pub presentmon: bool }
-impl Default for Settings { fn default() -> Self { Settings { auto_watch: true, extra: vec![], experimental: false, presentmon: false } } }
+pub struct Settings {
+    pub auto_watch: bool, pub extra: Vec<String>, pub experimental: bool, pub presentmon: bool,
+    /// What the person said they want from Pitcrew in the welcome screen: fps, stutter, loading, privacy, slow.
+    pub goals: Vec<String>,
+    /// How far tweaks may go: "safe", "balanced" or "all".
+    pub level: String,
+    pub onboarded: bool,
+}
+impl Default for Settings { fn default() -> Self { Settings { auto_watch: true, extra: vec![], experimental: false, presentmon: false, goals: vec![], level: "safe".into(), onboarded: false } } }
 
 pub fn load_settings() -> Settings {
     let v = std::fs::read_to_string(data_dir().join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    let Some(v) = v else { return Settings::default() };
+    let Some(v) = v else { return Settings::default() }; // no file yet: first launch, so `onboarded` stays false
     Settings {
         auto_watch: v.get("auto_watch").and_then(|x| x.as_bool()).unwrap_or(true),
         extra: v.get("extra").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default(),
         experimental: v.get("experimental").and_then(|x| x.as_bool()).unwrap_or(false),
         presentmon: v.get("presentmon").and_then(|x| x.as_bool()).unwrap_or(false),
+        goals: v.get("goals").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default(),
+        level: v.get("level").and_then(|x| x.as_str()).filter(|l| ["safe", "balanced", "all"].contains(l)).unwrap_or("safe").to_string(),
+        // People who used Pitcrew before the welcome screen existed don't need it.
+        onboarded: v.get("onboarded").and_then(|x| x.as_bool()).unwrap_or(true),
     }
 }
 
 pub fn save_settings(s: &Settings) {
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("settings.json"), json!({"auto_watch": s.auto_watch, "extra": s.extra, "experimental": s.experimental, "presentmon": s.presentmon}).to_string());
+    let _ = std::fs::write(dir.join("settings.json"), json!({"auto_watch": s.auto_watch, "extra": s.extra, "experimental": s.experimental, "presentmon": s.presentmon, "goals": s.goals, "level": s.level, "onboarded": s.onboarded}).to_string());
 }
 
 // ---------- the background watcher ----------

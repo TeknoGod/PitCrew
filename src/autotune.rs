@@ -40,6 +40,11 @@ fn median(mut v: Vec<f64>) -> f64 {
     if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
 }
 
+/// Median gain (average FPS, 1% low) over paired rounds, as fractions.
+pub fn gains(rounds: &[(Perf, Perf)]) -> (f64, f64) {
+    (median(rounds.iter().map(|(off, on)| on.0 / off.0 - 1.0).collect()), median(rounds.iter().map(|(off, on)| on.1 / off.1 - 1.0).collect()))
+}
+
 /// Decide from paired rounds of (off, on).
 pub fn decide(rounds: &[(Perf, Perf)]) -> (bool, String) {
     if rounds.is_empty() { return (false, "No measurements.".into()); }
@@ -158,14 +163,31 @@ fn run(game: &str, dir: &str, src: &Shared, todo: Vec<Tw>, secs: f64, demo: bool
     Ok(())
 }
 
+pub fn results_file() -> std::path::PathBuf { crate::watch::data_dir().join("autotune.json") }
+
+/// Measured gains per tweak: id -> (average gain, 1% low gain, game). Newest game result wins.
+pub fn measured() -> std::collections::HashMap<String, (f64, f64, String)> {
+    let v: serde_json::Value = std::fs::read_to_string(results_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut games: Vec<(&String, &serde_json::Value)> = v.as_object().map(|m| m.iter().collect()).unwrap_or_default();
+    games.sort_by_key(|(_, g)| g.get("when").and_then(|w| w.as_u64()).unwrap_or(0));
+    let mut out = std::collections::HashMap::new();
+    for (game, g) in games { if let Some(m) = g.get("gains").and_then(|x| x.as_object()) { for (id, ab) in m {
+        let a = ab.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0); let l = ab.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0);
+        out.insert(id.clone(), (a, l, game.clone())); } } }
+    out
+}
+
 fn save_result(game: &str, st: &Arc<Mutex<Status>>) {
     let Ok(s) = st.lock() else { return };
-    let file = crate::watch::data_dir().join("autotune.json");
+    let file = results_file();
     let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut gains_map = all.get(game).and_then(|g| g.get("gains")).and_then(|g| g.as_object()).cloned().unwrap_or_default();
+    for st in s.steps.iter().filter(|x| x.rounds.len() == ROUNDS) { let (a, l) = gains(&st.rounds); gains_map.insert(st.id.clone(), serde_json::json!([a, l])); }
     all.insert(game.to_string(), serde_json::json!({
         "when": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         "baseline": s.baseline.map(|b| vec![b.0, b.1]),
         "kept": s.steps.iter().filter(|x| x.kept == Some(true)).map(|x| x.id.clone()).collect::<Vec<_>>(),
+        "gains": gains_map,
     }));
     if let Some(d) = file.parent() { let _ = std::fs::create_dir_all(d); }
     let _ = std::fs::write(file, serde_json::to_string_pretty(&serde_json::Value::Object(all)).unwrap_or_default());

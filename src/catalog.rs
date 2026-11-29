@@ -57,6 +57,8 @@ pub struct Tw {
     pub needs_game_dir: bool,
     /// Can't be reverted automatically (e.g. deletes files).
     pub one_way: bool,
+    /// FPS gain a source claims (low %, high %, who). Shown as a claim, never as a promise.
+    pub claim: Option<(f64, f64, String)>,
 }
 
 const PC_TUNING: (&str, &str) = ("valleyofdoom/PC-Tuning", "https://github.com/valleyofdoom/PC-Tuning");
@@ -66,13 +68,14 @@ const WINUTIL: (&str, &str) = ("ChrisTitusTech/winutil", "https://github.com/Chr
 #[allow(clippy::too_many_arguments)]
 fn tw(id: &str, name: &str, what: &str, cost: &str, cat: Cat, evidence: Evidence, effect: Effect, risk: Risk, src: (&str, &str)) -> Tw {
     Tw { id: id.into(), name: name.into(), what: what.into(), cost: cost.into(), cat, evidence, effect, risk, source: (src.0.into(), src.1.into()),
-        reg: vec![], svc: vec![], apply_ps: String::new(), revert_ps: String::new(), check_ps: String::new(), auto: false, needs_game_dir: false, one_way: false }
+        reg: vec![], svc: vec![], apply_ps: String::new(), revert_ps: String::new(), check_ps: String::new(), auto: false, needs_game_dir: false, one_way: false, claim: None }
 }
 impl Tw {
     fn reg(mut self, path: &str, name: &str, kind: &str, value: &str) -> Self { self.reg.push(RegOp { path: path.into(), name: name.into(), kind: kind.into(), value: value.into() }); self }
     fn svc(mut self, name: &str, start: &str) -> Self { self.svc.push(SvcOp { name: name.into(), start: start.into() }); self }
     fn ps(mut self, apply: &str, revert: &str, check: &str) -> Self { self.apply_ps = apply.into(); self.revert_ps = revert.into(); self.check_ps = check.into(); self }
     fn auto(mut self) -> Self { self.auto = true; self }
+    fn claim(mut self, lo: f64, hi: f64, who: &str) -> Self { self.claim = Some((lo, hi, who.into())); self }
     pub fn needs_admin(&self) -> bool { self.reg.iter().any(|r| r.path.starts_with("HKLM")) || !self.svc.is_empty() || self.apply_ps.contains("powercfg") || self.apply_ps.contains("bcdedit") || self.apply_ps.contains("MpPreference") || self.apply_ps.contains("HKLM") }
 }
 
@@ -90,6 +93,49 @@ powercfg /setactive SCHEME_CURRENT"#);
     let revert = format!(r#"$p = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).'{key}'
 if ($null -ne $p) {{ powercfg /setacvalueindex SCHEME_CURRENT {sub} {setting} $p; powercfg /setactive SCHEME_CURRENT; Remove-ItemProperty HKCU:\Software\Pitcrew -Name '{key}' }}"#);
     let check = format!(r#"$m = [regex]::Matches((powercfg /q SCHEME_CURRENT {sub} {setting} | Out-String), ':\s*0x([0-9a-fA-F]{{8}})'); ($m.Count -ge 2) -and ([Convert]::ToUInt32($m[$m.Count-2].Groups[1].Value, 16) -eq {val})"#);
+    t.ps(&apply, &revert, &check)
+}
+
+/// One flag inside Windows' DirectXUserGlobalSettings string ("Flag=1;Other=0;"). Each flag keeps its own backup,
+/// so several tweaks can share the value without undoing each other.
+fn dx_flag(t: Tw, flag: &str, val: u32) -> Tw {
+    let apply = r#"$k='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'; $f='FLAG'
+New-Item -Path $k -Force | Out-Null
+$cur=[string](Get-ItemProperty $k -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+$bk='dx_'+$f
+if ($null -eq (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).$bk) {
+  $old = if ($cur -match "(?:^|;)$f=(\d+)") { $Matches[1] } else { '<none>' }
+  Set-ItemProperty HKCU:\Software\Pitcrew -Name $bk -Value $old }
+$new = ($cur -replace "(?:^|(?<=;))$f=\d+;?", '') + "$f=VAL;"
+Set-ItemProperty $k -Name DirectXUserGlobalSettings -Value $new -Type String"#;
+    let revert = r#"$k='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'; $f='FLAG'; $bk='dx_'+$f
+$old=(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).$bk
+$cur=[string](Get-ItemProperty $k -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
+$new = $cur -replace "(?:^|(?<=;))$f=\d+;?", ''
+if ($old -and $old -ne '<none>') { $new += "$f=$old;" }
+if ($new) { Set-ItemProperty $k -Name DirectXUserGlobalSettings -Value $new -Type String } else { Remove-ItemProperty $k -Name DirectXUserGlobalSettings -ErrorAction SilentlyContinue }
+Remove-ItemProperty HKCU:\Software\Pitcrew -Name $bk,dx_prev -ErrorAction SilentlyContinue"#;
+    let check = r#"((Get-ItemProperty 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' -ErrorAction SilentlyContinue).DirectXUserGlobalSettings -match '(?:^|;)FLAG=VAL;')"#;
+    let f = |x: &str| x.replace("FLAG", flag).replace("VAL", &val.to_string());
+    t.ps(&f(apply), &f(revert), &f(check))
+}
+
+/// Finds the running game's main program (biggest process in the game folder). Used by per-game tweaks.
+const GAME_PROC: &str = r#"$p = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($env:PC_GAMEDIR + '\', [StringComparison]::OrdinalIgnoreCase) } | Sort-Object WorkingSet64 -Descending)[0]
+if (-not $p) { throw 'Start the game first, so Pitcrew knows which program to set.' }"#;
+
+/// A file-system behaviour switch read through fsutil (previous value remembered).
+fn fsutil(t: Tw, key: &str, setting: &str, val: u32) -> Tw {
+    let apply = format!(r#"$q = (fsutil behavior query {setting} | Out-String)
+if ($q -notmatch '=\s*(\d+)') {{ throw 'fsutil did not report the current value.' }}
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+if ($null -eq (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).'{key}') {{ Set-ItemProperty HKCU:\Software\Pitcrew -Name '{key}' -Value $Matches[1] }}
+fsutil behavior set {setting} {val} | Out-Null
+if ($LASTEXITCODE -ne 0) {{ throw 'fsutil refused (run as administrator).' }}"#);
+    let revert = format!(r#"$p = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).'{key}'
+if ($null -ne $p) {{ fsutil behavior set {setting} $p | Out-Null; Remove-ItemProperty HKCU:\Software\Pitcrew -Name '{key}' }}"#);
+    let check = format!(r#"((fsutil behavior query {setting} | Out-String) -match '=\s*{val}\b')"#);
     t.ps(&apply, &revert, &check)
 }
 
@@ -145,27 +191,15 @@ if (-not $g -or -not ((powercfg /list | Out-String) -match $g)) {
   $g = $Matches[1]; Set-ItemProperty HKCU:\Software\Pitcrew -Name ult_guid -Value $g }
 powercfg /setactive $g"#,
                 r#"$p = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).ult_prev; if ($p) { powercfg /setactive $p }"#,
-                r#"$g = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).ult_guid; $a = (powercfg /getactivescheme | Out-String); ($a -match 'e9a42b02-d5df-448d-aa00-03f14749eb61') -or ($g -and $a -match $g)"#),
+                r#"$g = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).ult_guid; $a = (powercfg /getactivescheme | Out-String); ($a -match 'e9a42b02-d5df-448d-aa00-03f14749eb61') -or ($g -and $a -match $g)"#).claim(1.0, 3.0, "Evetech (desktops)"),
         tw("g_fso_off", "Turn off fullscreen optimizations", "Makes 'fullscreen' games use true exclusive fullscreen instead of Windows' borderless hybrid. Helps some older DirectX 9/11 games, does nothing for others.", "Alt-tab gets slower and overlays may not show.", Fps, Mixed, GameRestart, Low, PC_TUNING)
             .reg(r"HKCU:\System\GameConfigStore", "GameDVR_FSEBehaviorMode", "DWord", "2")
             .reg(r"HKCU:\System\GameConfigStore", "GameDVR_HonorUserFSEBehaviorMode", "DWord", "1")
             .reg(r"HKCU:\System\GameConfigStore", "GameDVR_FSEBehavior", "DWord", "2")
             .reg(r"HKCU:\System\GameConfigStore", "GameDVR_DXGIHonorFSEWindowsCompatible", "DWord", "1"),
-        tw("g_flip_model", "Optimizations for windowed games (flip model)", "Windows 11 upgrades older windowed/borderless DirectX 10/11 games to the modern flip presentation model, which Microsoft documents as lower latency and smoother.", "Rarely, an old game shows glitches; turn it back off for that game.", Latency, Measured, GameRestart, Low, ("Microsoft: use DXGI flip model", "https://learn.microsoft.com/windows/win32/direct3ddxgi/for-best-performance--use-dxgi-flip-model"))
-            .ps(r#"$k='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
-New-Item -Path $k -Force | Out-Null
-$old = (Get-ItemProperty $k -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
-New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
-if ($null -eq (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).dx_prev) { Set-ItemProperty HKCU:\Software\Pitcrew -Name dx_prev -Value $(if ($null -eq $old) { '<none>' } else { $old }) }
-$new = (($old -replace 'SwapEffectUpgradeEnable=\d;', '') + 'SwapEffectUpgradeEnable=1;')
-Set-ItemProperty $k -Name DirectXUserGlobalSettings -Value $new -Type String"#,
-                r#"$k='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
-$p = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).dx_prev
-if ($p -eq '<none>') { Remove-ItemProperty $k -Name DirectXUserGlobalSettings -ErrorAction SilentlyContinue } elseif ($null -ne $p) { Set-ItemProperty $k -Name DirectXUserGlobalSettings -Value $p -Type String }
-Remove-ItemProperty HKCU:\Software\Pitcrew -Name dx_prev -ErrorAction SilentlyContinue"#,
-                r#"((Get-ItemProperty 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' -ErrorAction SilentlyContinue).DirectXUserGlobalSettings -match 'SwapEffectUpgradeEnable=1')"#),
+        dx_flag(tw("g_flip_model", "Optimizations for windowed games (flip model)", "Windows 11 upgrades older windowed/borderless DirectX 10/11 games to the modern flip presentation model, which Microsoft documents as lower latency and smoother.", "Rarely, an old game shows glitches; turn it back off for that game.", Latency, Measured, GameRestart, Low, ("Microsoft: use DXGI flip model", "https://learn.microsoft.com/windows/win32/direct3ddxgi/for-best-performance--use-dxgi-flip-model")), "SwapEffectUpgradeEnable", 1),
         tw("g_hags", "Hardware-accelerated GPU scheduling (HAGS)", "Lets the graphics card manage its own memory scheduling. Required for DLSS Frame Generation. Helps newer cards; can hurt older ones.", "Can lower FPS on older GPUs. Measure it.", Fps, Mixed, Reboot, Low, EVETECH)
-            .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", "DWord", "2"),
+            .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", "DWord", "2").claim(2.0, 5.0, "Evetech (RTX 30+/RX 6000+)"),
         tw("g_msi_gpu", "Message-signaled interrupts (MSI) for the graphics card", "Switches the GPU to MSI interrupts, which avoids shared interrupt lines and can reduce latency spikes. Modern NVIDIA/AMD drivers usually do this already.", "On rare hardware a device misbehaves after the restart. Revert if anything odd happens.", Latency, Mixed, Reboot, Medium, PC_TUNING)
             .ps(r#"$devs = @(Get-PnpDevice -Class Display -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\*' })
 if ($devs.Count -eq 0) { throw 'No PCI graphics card found.' }
@@ -217,7 +251,7 @@ Remove-Item HKCU:\Software\Pitcrew\Msi -ErrorAction SilentlyContinue"#,
             .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", "FeatureSettingsOverrideMask", "DWord", "3"),
         tw("g_vbs_off", "Turn off virtualization-based security / memory integrity", "The single biggest documented Windows gaming cost on many CPUs (Evetech reports 5-15% in CPU-bound games).", "SECURITY: weaker protection against kernel malware. Valorant (Vanguard) and FACEIT require it, so those games stop working.", Security, Measured, Reboot, High, EVETECH)
             .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", "DWord", "0")
-            .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", "DWord", "0"),
+            .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", "DWord", "0").claim(5.0, 15.0, "Evetech (CPU-bound games)"),
         tw("g_defender_rt_off", "Turn off Defender real-time protection", "Stops Defender scanning files as they're opened.", "SECURITY: no live malware protection. Tests show no FPS gain; Windows turns it back on by itself, and Tamper Protection blocks this unless you switch Tamper Protection off first. Use the game-folder exclusion instead.", Security, Placebo, Now, High, EVETECH)
             .ps("Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; if (-not (Get-MpPreference).DisableRealtimeMonitoring) { throw 'Tamper Protection blocked it. Turn Tamper Protection off in Windows Security first.' }",
                 "Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Stop", "[bool](Get-MpPreference).DisableRealtimeMonitoring"),
@@ -238,6 +272,115 @@ $kb = [uint32]((Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -
 Set-ItemProperty $k -Name SvcHostSplitThresholdInKB -Value $kb -Type DWord"#,
                 r#"$p=(Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).svchost_prev; if ($null -ne $p) { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name SvcHostSplitThresholdInKB -Value $p -Type DWord; Remove-ItemProperty HKCU:\Software\Pitcrew -Name svchost_prev }"#,
                 r#"((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control').SvcHostSplitThresholdInKB -ge [uint32]((Get-CimInstance Win32_PhysicalMemory | Measure-Object Capacity -Sum).Sum / 1KB))"#),
+        // ---- more user-mode tweaks ----
+        power(tw("g_boost_aggressive", "CPU boost: aggressive", "Tells the CPU to jump to its boost clock as soon as load appears instead of easing into it.", "More heat and fan noise under light load.", Fps, Mixed, Now, Low, PC_TUNING),
+            "pwr_boostmode", "SUB_PROCESSOR", "PERFBOOSTMODE", 2).auto(),
+        power(tw("g_disk_never_sleep", "Never spin down hard drives", "Stops hard drives going to sleep. A sleeping drive takes 2-5 seconds to spin up, which shows as a freeze the next time a game reads from it.", "Slightly more power and drive wear. Does nothing for SSDs.", Loading, Mixed, Now, Low, PC_TUNING),
+            "pwr_diskidle", "SUB_DISK", "DISKIDLE", 0),
+        power(tw("g_wifi_max_perf", "Wi-Fi adapter: maximum performance", "Stops the Wi-Fi adapter napping between packets, which can cause ping spikes in online games.", "More power use on laptops. No effect on wired connections.", Latency, Mixed, Now, Low, PC_TUNING),
+            "pwr_wifi", "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1", "12bbebe6-58d6-4636-95bb-3217ef867c1a", 0),
+        dx_flag(tw("g_vrr_windowed", "Variable refresh rate for windowed games", "Lets G-SYNC/FreeSync work in DirectX 11 games that run windowed or borderless, which smooths frame pacing below your refresh rate.", "Needs a VRR monitor with G-SYNC/FreeSync on; does nothing otherwise.", Fps, Measured, GameRestart, Low, ("Microsoft: VRR for windowed games", "https://devblogs.microsoft.com/directx/os-variable-refresh-rate/")), "VRROptimizeEnable", 1),
+        Tw { needs_game_dir: true, ..tw("g_gpu_pref", "Run the game on the dedicated GPU", "Sets this game to 'High performance' in Windows' graphics settings, so it can't end up on the slower integrated graphics.", "Only matters on PCs with two GPUs (most laptops).", Fps, Measured, GameRestart, Low, ("Windows Central", "https://www.windowscentral.com/microsoft/windows-11/my-top-21-ways-to-improve-windows-11-to-increase-gaming-performance-without-hardware-upgrade"))
+            .ps(&format!(r#"{GAME_PROC}
+$k='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+New-Item -Path $k -Force | Out-Null
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+if ($null -eq (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).gpupref_exe) {{
+  $old = (Get-ItemProperty $k -ErrorAction SilentlyContinue).($p.Path)
+  Set-ItemProperty HKCU:\Software\Pitcrew -Name gpupref_exe -Value $p.Path
+  Set-ItemProperty HKCU:\Software\Pitcrew -Name gpupref_prev -Value $(if ($null -eq $old) {{ '<none>' }} else {{ $old }}) }}
+New-ItemProperty -Path $k -Name $p.Path -PropertyType String -Value 'GpuPreference=2;' -Force | Out-Null"#),
+                r#"$b = Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue
+$k='HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
+if ($b.gpupref_exe) {
+  if ($b.gpupref_prev -eq '<none>') { Remove-ItemProperty -Path $k -Name $b.gpupref_exe -ErrorAction SilentlyContinue } else { New-ItemProperty -Path $k -Name $b.gpupref_exe -PropertyType String -Value $b.gpupref_prev -Force | Out-Null }
+  Remove-ItemProperty HKCU:\Software\Pitcrew -Name gpupref_exe,gpupref_prev -ErrorAction SilentlyContinue }"#,
+                r#"$e = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).gpupref_exe; [bool]$e -and ((Get-ItemProperty 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' -ErrorAction SilentlyContinue).$e -match 'GpuPreference=2')"#) },
+        tw("g_gamebar_off", "Turn off the Xbox Game Bar overlay", "Stops Win+G and controller Xbox-button from opening the Game Bar over your game. Evetech reports it occasionally causes stutter.", "No Game Bar widgets, clips or performance overlay (use Pitcrew's overlay instead).", Fps, Mixed, Now, Low, EVETECH)
+            .reg(r"HKCU:\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled", "DWord", "0")
+            .reg(r"HKCU:\Software\Microsoft\GameBar", "ShowStartupPanel", "DWord", "0"),
+        tw("g_sticky_keys_off", "Stop the Sticky Keys pop-up (Shift x5)", "Pressing Shift five times (or holding it) in a game no longer pops up the Sticky Keys / Filter Keys question and alt-tabs you out.", "The accessibility shortcuts stop working; turn them on in Settings > Accessibility if you need them.", Latency, NotSpeed, SignOut, Low, PC_TUNING)
+            .reg(r"HKCU:\Control Panel\Accessibility\StickyKeys", "Flags", "String", "506")
+            .reg(r"HKCU:\Control Panel\Accessibility\ToggleKeys", "Flags", "String", "58")
+            .reg(r"HKCU:\Control Panel\Accessibility\Keyboard Response", "Flags", "String", "122"),
+        tw("g_startup_delay_off", "Start startup apps without the 10-second delay", "Windows waits before launching startup apps after sign-in. This removes the wait, so the desktop is ready sooner.", "Everything starts at once, so the first seconds after sign-in can feel busier on slow drives.", Loading, Mixed, SignOut, Low, PC_TUNING)
+            .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize", "StartupDelayInMSec", "DWord", "0"),
+        fsutil(tw("g_last_access_off", "Stop updating 'last opened' times on files", "Every file a game reads also gets its last-access time written. Turning that off saves small writes, mainly on hard drives.", "Backup or cleanup tools that rely on last-access dates lose that information.", Loading, Mixed, Reboot, Low, PC_TUNING),
+            "fs_lastaccess", "disablelastaccess", 1),
+        tw("g_maintenance_off", "Turn off automatic maintenance", "Stops Windows' idle maintenance (defrag/TRIM, scans, updates) kicking in when you step away mid-session and causing disk spikes when you return.", "Run Settings > System > Storage > Optimize drives yourself about once a month.", Loading, Mixed, Now, Medium, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Maintenance", "MaintenanceDisabled", "DWord", "1"),
+        tw("g_paging_exec_off", "Keep Windows' own code in RAM (DisablePagingExecutive)", "Old tweak that stops Windows paging kernel and driver code to disk.", "No measurable effect on modern PCs with enough RAM; included because it's in most tweak packs.", Fps, Placebo, Reboot, Low, PC_TUNING)
+            .reg(r"HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management", "DisablePagingExecutive", "DWord", "1"),
+        tw("g_edge_background_off", "Stop Edge preloading and running in the background", "Edge normally starts at sign-in and keeps running after you close it. This frees that memory and CPU.", "Edge opens a second slower the first time.", Debloat, Mixed, Reboot, Low, WINUTIL)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", "DWord", "0"),
+        tw("g_chrome_background_off", "Stop Chrome running in the background", "Chrome keeps apps and extensions running after its last window closes. This stops that.", "Chrome notifications from closed tabs stop; Chrome shows 'managed by your organization'.", Debloat, Mixed, GameRestart, Low, WINUTIL)
+            .reg(r"HKLM:\SOFTWARE\Policies\Google\Chrome", "BackgroundModeEnabled", "DWord", "0"),
+        tw("g_widgets_off", "Turn off Widgets (news and weather)", "Removes the Widgets board and stops its background process.", "No weather or news on the taskbar.", Debloat, NotSpeed, SignOut, Low, WINUTIL)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", "DWord", "0"),
+        tw("g_tips_off", "Turn off tips, suggestions and 'finish setting up' nags", "Stops Windows suggesting apps in Start, Settings and the lock screen.", "None.", Debloat, NotSpeed, SignOut, Low, WINUTIL)
+            .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SubscribedContent-338389Enabled", "DWord", "0")
+            .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SystemPaneSuggestionsEnabled", "DWord", "0")
+            .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SoftLandingEnabled", "DWord", "0")
+            .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled", "DWord", "0"),
+        tw("g_bing_search_off", "Keep Start menu search local (no Bing)", "Start search stops sending what you type to Bing and shows only your files, apps and settings.", "No web results in Start.", Privacy, NotSpeed, SignOut, Low, WINUTIL)
+            .reg(r"HKCU:\Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", "DWord", "1"),
+        tw("g_ad_id_off", "Turn off the advertising ID", "Apps can no longer use a per-PC ID to personalise ads.", "None.", Privacy, NotSpeed, Now, Low, WINUTIL)
+            .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", "DWord", "0"),
+        tw("g_copilot_recall_off", "Turn off Copilot and Recall", "Hides Copilot and stops Recall saving snapshots of your screen (on Copilot+ PCs).", "No Copilot button or Recall timeline.", Privacy, NotSpeed, SignOut, Low, WINUTIL)
+            .reg(r"HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot", "DWord", "1")
+            .reg(r"HKCU:\Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", "DWord", "1"),
+        tw("g_wer_off", "Turn off Windows Error Reporting", "Stops crash reports being collected and sent to Microsoft.", "Pitcrew's Game Doctor and Health see fewer crash details, and Microsoft gets no reports to fix bugs from.", Privacy, NotSpeed, Now, Low, WINUTIL)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting", "Disabled", "DWord", "1"),
+        // ---- from valleyofdoom/PC-Tuning's documented options (wording is Pitcrew's) ----
+        tw("pt_fth_off", "Turn off the Fault Tolerant Heap", "When a program crashes a few times, Windows quietly attaches slower 'safe' memory handling to it from then on. A game that crashed a few times can stay slower afterwards; this stops that.", "A program with real memory bugs may crash a bit more often.", Fps, Mixed, GameRestart, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\FTH", "Enabled", "DWord", "0"),
+        tw("pt_page_combining_off", "Turn off memory page combining", "Stops Windows scanning RAM for identical pages to merge, which costs CPU time in the background.", "Slightly more RAM use. Only worth it with 16 GB or more.", Fps, Mixed, Reboot, Low, PC_TUNING)
+            .ps("Disable-MMAgent -PageCombining -ErrorAction Stop", "Enable-MMAgent -PageCombining -ErrorAction Stop", "-not (Get-MMAgent).PageCombining"),
+        tw("pt_device_power_off", "Stop Windows turning off devices to save power", "Unticks 'Allow the computer to turn off this device to save power' on every device (USB hubs, network, Bluetooth), which prevents dropouts and wake-up lag.", "Slightly more power use; a newly plugged-in device can get the option back.", Latency, Mixed, Now, Low, PC_TUNING)
+            .ps(r#"$items = @(Get-WmiObject MSPower_DeviceEnable -Namespace root\wmi -ErrorAction Stop)
+New-Item -Path HKCU:\Software\Pitcrew\DevPower -Force | Out-Null
+$n = @((Get-Item HKCU:\Software\Pitcrew\DevPower).GetValueNames()).Count
+foreach ($d in $items) { if ($d.Enable) { Set-ItemProperty HKCU:\Software\Pitcrew\DevPower -Name ('d' + $n) -Value $d.InstanceName; $n++; $d.Enable = $false; [void]$d.psbase.Put() } }"#,
+                r#"$k = Get-Item HKCU:\Software\Pitcrew\DevPower -ErrorAction SilentlyContinue
+if ($k) {
+  $names = @($k.GetValueNames() | ForEach-Object { $k.GetValue($_) })
+  foreach ($d in @(Get-WmiObject MSPower_DeviceEnable -Namespace root\wmi)) { if ($names -contains $d.InstanceName) { $d.Enable = $true; [void]$d.psbase.Put() } }
+  Remove-Item HKCU:\Software\Pitcrew\DevPower -Recurse }"#,
+                r#"(@(Get-WmiObject MSPower_DeviceEnable -Namespace root\wmi -ErrorAction SilentlyContinue | Where-Object { $_.Enable }).Count -eq 0)"#),
+        Tw { needs_game_dir: true, ..tw("pt_qos_game", "Mark the game's network traffic as high priority (QoS DSCP 46)", "Tags the game's packets as 'expedited' so a router that honours QoS sends them ahead of downloads and streams.", "Only helps if your router uses DSCP tags; many home routers ignore them.", Latency, Mixed, Now, Low, PC_TUNING)
+            .reg(r"HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\QoS", "Do not use NLA", "String", "1")
+            .ps(&format!("{GAME_PROC}\n{}", r#"$name = 'Pitcrew ' + $p.ProcessName
+if (-not (Get-NetQosPolicy -Name $name -ErrorAction SilentlyContinue)) { New-NetQosPolicy -Name $name -AppPathNameMatchCondition ($p.ProcessName + '.exe') -DSCPAction 46 -NetworkProfile All -ErrorAction Stop | Out-Null }
+New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Pitcrew -Name qos_name -Value $name"#),
+                r#"$n = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).qos_name
+if ($n) { Remove-NetQosPolicy -Name $n -Confirm:$false -ErrorAction SilentlyContinue; Remove-ItemProperty HKCU:\Software\Pitcrew -Name qos_name }"#,
+                r#"$n = (Get-ItemProperty HKCU:\Software\Pitcrew -ErrorAction SilentlyContinue).qos_name; [bool]$n -and [bool](Get-NetQosPolicy -Name $n -ErrorAction SilentlyContinue)"#) },
+        tw("pt_ducking_off", "Stop Windows lowering game volume during calls", "Windows turns other sounds down when it detects a call (Discord, Teams). This keeps the game at full volume.", "None.", Debloat, NotSpeed, Now, Low, PC_TUNING)
+            .reg(r"HKCU:\Software\Microsoft\Multimedia\Audio", "UserDuckingPreference", "DWord", "3"),
+        tw("pt_push_network_off", "Stop cloud notifications using the network", "Apps can no longer push notifications through Microsoft's cloud service.", "Live tiles and some app notifications stop.", Privacy, NotSpeed, Reboot, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\PushNotifications", "NoCloudApplicationNotification", "DWord", "1"),
+        tw("pt_ceip_off", "Turn off the Customer Experience Improvement Program", "Stops Windows' usage-statistics program.", "None.", Privacy, NotSpeed, Reboot, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\SQMClient\Windows", "CEIPEnable", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\SQMClient\Windows", "CEIPEnable", "DWord", "0"),
+        tw("pt_clipboard_history_off", "Turn off clipboard history and cloud clipboard", "Windows stops keeping a history of what you copy and syncing it between devices.", "No Win+V history.", Privacy, NotSpeed, SignOut, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\System", "AllowClipboardHistory", "DWord", "0")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\System", "AllowCrossDeviceClipboard", "DWord", "0"),
+        tw("pt_autoplay_off", "Turn off AutoPlay and AutoRun", "USB sticks, discs and phones no longer open or run anything by themselves when plugged in. This is also safer.", "You open new drives yourself in File Explorer.", Debloat, NotSpeed, SignOut, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoDriveTypeAutoRun", "DWord", "255")
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoAutorun", "DWord", "1")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer", "NoAutoplayfornonVolume", "DWord", "1"),
+        tw("pt_cloud_content_off", "Turn off Windows 'cloud content'", "Stops Microsoft account nags and cloud-delivered content in Windows.", "None.", Debloat, NotSpeed, SignOut, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableCloudOptimizedContent", "DWord", "1")
+            .reg(r"HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableConsumerAccountStateContent", "DWord", "1"),
+        tw("pt_inking_typing_off", "Stop sending inking and typing data to Microsoft", "Windows stops collecting samples of what you type and write to improve its language features.", "None.", Privacy, NotSpeed, Reboot, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\TextInput", "AllowLinguisticDataCollection", "DWord", "0")
+            .reg(r"HKCU:\Software\Microsoft\input\Settings", "InsightsEnabled", "DWord", "0"),
+        tw("pt_auto_signon_off", "Don't sign in automatically after updates", "After an update restart, Windows no longer signs you in by itself to finish setting up.", "Updates may take a little longer to finish after you sign in.", Privacy, NotSpeed, Reboot, Low, PC_TUNING)
+            .reg(r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "DisableAutomaticRestartSignOn", "DWord", "1"),
+        tw("pt_zone_info_off", "Stop marking downloads as 'from the internet'", "Downloaded files are no longer tagged, so Windows stops asking 'Do you want to run this file?' and blocking macros in downloaded documents.", "SECURITY: you lose SmartScreen and Office protection for downloaded files.", Security, NotSpeed, SignOut, High, PC_TUNING)
+            .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Attachments", "SaveZoneInformation", "DWord", "1"),
         tw("g_visual_fx", "Visual effects: best performance", "Turns off window animations, shadows and smooth fonts in Windows itself.", "Windows looks plainer. No effect on games; can help very weak PCs feel snappier.", Fps, Placebo, SignOut, Low, WINUTIL)
             .reg(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects", "VisualFXSetting", "DWord", "2"),
     ]
@@ -260,7 +403,8 @@ pub fn legacy() -> Vec<Tw> {
         };
         Tw { id: t.id.into(), name: t.name.into(), what: t.description.into(), cost: String::new(), cat, evidence: ev, effect: eff, risk: Low,
             source: ("Pitcrew".into(), "https://github.com/TeknoGod/PitCrew".into()), reg: vec![], svc: vec![],
-            apply_ps: t.apply.into(), revert_ps: t.revert.into(), check_ps: t.check.into(), auto, needs_game_dir: false, one_way: one_way || !t.reversible }
+            apply_ps: t.apply.into(), revert_ps: t.revert.into(), check_ps: t.check.into(), auto, needs_game_dir: false, one_way: one_way || !t.reversible,
+            claim: if t.id == "game_mode" { Some((1.0, 3.0, "Evetech".into())) } else { None } }
     }).collect()
 }
 
@@ -279,19 +423,54 @@ pub fn winutil() -> Vec<Tw> {
             source: ("ChrisTitusTech/winutil (MIT)".into(), s(t, "link")),
             reg: t.get("reg").and_then(|r| r.as_array()).cloned().unwrap_or_default().iter().map(|r| RegOp { path: s(r, "path"), name: s(r, "name"), kind: s(r, "kind"), value: s(r, "value") }).collect(),
             svc: t.get("svc").and_then(|r| r.as_array()).cloned().unwrap_or_default().iter().map(|r| SvcOp { name: s(r, "name"), start: s(r, "start") }).collect(),
-            apply_ps: String::new(), revert_ps: String::new(), check_ps: String::new(), auto: false, needs_game_dir: false, one_way: false,
+            apply_ps: String::new(), revert_ps: String::new(), check_ps: String::new(), auto: false, needs_game_dir: false, one_way: false, claim: None,
         }
     }).collect()
 }
 
-pub fn all() -> Vec<Tw> {
-    let mut v = legacy();
-    v.extend(gaming());
-    v.extend(winutil());
+/// Built once; the UI reads it every frame.
+pub fn all_ref() -> &'static Vec<Tw> {
+    static ALL: std::sync::OnceLock<Vec<Tw>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| { let mut v = legacy(); v.extend(gaming()); v.extend(winutil()); v })
+}
+pub fn all() -> Vec<Tw> { all_ref().clone() }
+
+pub fn find(id: &str) -> Option<Tw> { all_ref().iter().find(|t| t.id == id).cloned() }
+
+// ---------------- ranking, goals, levels ----------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GainKind { Measured, Claimed }
+
+/// Expected FPS change in percent, for sorting: this PC's own measurement first, then a source's claim, then a rough rank by evidence.
+pub fn gain_percent(t: &Tw, measured: &std::collections::HashMap<String, (f64, f64, String)>) -> f64 {
+    if let Some((a, _, _)) = measured.get(&t.id) { return a * 100.0; }
+    if let Some((lo, hi, _)) = &t.claim { return (lo + hi) / 2.0; }
+    match t.evidence { Evidence::Measured => 0.6, Evidence::Mixed => 0.3, Evidence::NotSpeed => 0.0, Evidence::Placebo => -0.1 }
+}
+
+/// The line shown next to a tweak: what it's worth, and whether that number was measured on this PC or only claimed.
+pub fn gain_label(t: &Tw, measured: &std::collections::HashMap<String, (f64, f64, String)>) -> Option<(String, GainKind)> {
+    if let Some((a, l, game)) = measured.get(&t.id) {
+        return Some((format!("{:+.0}% FPS, {:+.0}% 1% lows, measured on your PC in {game}", a * 100.0, l * 100.0), GainKind::Measured));
+    }
+    t.claim.as_ref().map(|(lo, hi, who)| (if (lo - hi).abs() < 0.05 { format!("about +{lo:.0}% FPS, claimed by {who}") } else { format!("+{lo:.0}-{hi:.0}% FPS, claimed by {who}") }, GainKind::Claimed))
+}
+
+/// Which groups of tweaks match what the person said they want. Empty = no preference.
+pub fn goal_cats(goals: &[String]) -> Vec<Cat> {
+    let mut v: Vec<Cat> = vec![];
+    for g in goals {
+        let add: &[Cat] = match g.as_str() { "fps" => &[Cat::Fps], "stutter" => &[Cat::Fps, Cat::Latency], "loading" => &[Cat::Loading], "privacy" => &[Cat::Privacy, Cat::Debloat], _ => &[] };
+        for c in add { if !v.contains(c) { v.push(*c); } }
+    }
     v
 }
 
-pub fn find(id: &str) -> Option<Tw> { all().into_iter().find(|t| t.id == id) }
+/// "safe": low risk and no security cost. "balanced": also trade-offs. "all": everything, including security costs.
+pub fn allowed_at(t: &Tw, level: &str) -> bool {
+    match level { "all" => true, "balanced" => t.risk <= Risk::Medium && t.cat != Cat::Security, _ => t.risk == Risk::Low && t.cat != Cat::Security }
+}
 
 // ---------------- engine ----------------
 
@@ -451,7 +630,7 @@ mod tests {
         let n = ids.len();
         ids.dedup();
         assert_eq!(ids.len(), n, "duplicate tweak id");
-        assert!(n >= 45, "catalog has {n}");
+        assert!(n >= 70, "catalog has {n}");
         for t in &all {
             assert!(!t.name.is_empty() && !t.what.is_empty(), "{}", t.id);
             assert!(!t.reg.is_empty() || !t.svc.is_empty() || !t.apply_ps.is_empty(), "{} does nothing", t.id);
@@ -473,6 +652,19 @@ mod tests {
         assert_eq!(w.len(), 15);
         assert!(w.iter().all(|t| t.source.0.contains("winutil")));
         assert!(w.iter().any(|t| t.reg.iter().any(|r| r.value == "<RemoveEntry>")));
+    }
+    #[test]
+    fn ranking_prefers_measured_then_claims_and_levels_filter() {
+        let mut m = std::collections::HashMap::new();
+        let hags = find("g_hags").unwrap(); let vbs = find("g_vbs_off").unwrap(); let fx = find("g_visual_fx").unwrap();
+        assert!(gain_percent(&vbs, &m) > gain_percent(&hags, &m), "VBS claim (5-15) outranks HAGS (2-5)");
+        assert!(gain_percent(&fx, &m) < gain_percent(&hags, &m), "placebo ranks last");
+        m.insert("g_hags".into(), (0.12, 0.15, "MapleStory".into()));
+        assert!(gain_percent(&hags, &m) > gain_percent(&vbs, &m), "a real measurement beats a claim");
+        assert_eq!(gain_label(&hags, &m).unwrap().1, GainKind::Measured);
+        assert_eq!(gain_label(&vbs, &m).unwrap().1, GainKind::Claimed);
+        assert!(allowed_at(&hags, "safe") && !allowed_at(&vbs, "safe") && !allowed_at(&vbs, "balanced") && allowed_at(&vbs, "all"));
+        assert_eq!(goal_cats(&["privacy".to_string()]), vec![Cat::Privacy, Cat::Debloat]);
     }
     #[test]
     fn dword_values_fit() {

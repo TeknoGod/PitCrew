@@ -149,6 +149,11 @@ pub struct App {
     restart_confirm: bool,
     lat_busy: bool,
     lat: Option<Result<monitor::Latency, String>>,
+    gains: HashMap<String, (f64, f64, String)>,
+    gains_at: Option<Instant>,
+    sort_by_gain: bool,
+    for_me: bool,
+    welcome_step: u8,
 }
 
 impl App {
@@ -156,7 +161,7 @@ impl App {
         let (tx, rx) = channel();
         theme(&ctx);
         let mut settings = watch::load_settings();
-        if demo { settings.experimental = true; settings.presentmon = true; }
+        if demo { settings.experimental = true; settings.presentmon = true; settings.onboarded = start_tab != Some("welcome"); }
         let shared = Arc::new(watch::Shared { enabled: AtomicBool::new(settings.auto_watch), extra: Mutex::new(settings.extra.clone()) });
         if !demo {
             let (wtx, wctx) = (tx.clone(), ctx.clone());
@@ -182,6 +187,7 @@ impl App {
             cat_busy: false, cat_filter: None, cat_search: String::new(), cat_note: None, cat_confirm: None,
             is_admin: if demo { Some(true) } else { None }, icons: HashMap::new(), icons_asked: 0, first_look: None, pick_game: None, logo: None,
             cat_inflight: None, pending_reboot: if demo { vec!["g_hags".into()] } else { load_pending() }, pending_game: vec![], pending_hidden: false, restart_confirm: false, lat_busy: false, lat: None,
+            gains: HashMap::new(), gains_at: None, sort_by_gain: true, for_me: false, welcome_step: 0,
         };
         app.start_scan();
         if !demo {
@@ -512,6 +518,8 @@ impl eframe::App for App {
         self.poll();
         if let Some(o) = &self.overlay { overlay::show(root.ctx(), o.data.clone(), self.overlay_right); root.ctx().request_repaint_after(Duration::from_millis(1000)); }
         if self.tuner.is_some() { root.ctx().request_repaint_after(Duration::from_millis(400)); }
+
+        if !self.watch_settings.onboarded { self.welcome(root); return; }
 
         if let Some(u) = self.update.clone() {
             egui::Panel::top("update").frame(banner_frame(good())).show_inside(root, |ui| {
@@ -1604,10 +1612,10 @@ impl App {
             head.on_hover_text(format!("{}\n\nCost: {}\nSource: {}", t.what, if t.cost.is_empty() { "-" } else { &t.cost }, t.source.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if mine && !t.one_way {
-                    if ui.add_enabled(!self.cat_busy, egui::Button::new("Undo")).clicked() { self.cat_apply(t.id.clone(), true); }
+                    if ui.add_enabled(!self.cat_busy, egui::Button::new("Disable")).clicked() { self.cat_apply(t.id.clone(), true); }
                 } else if on {
                     chip(ui, "ALREADY ON", good());
-                } else if ui.add_enabled(!self.cat_busy, egui::Button::new(if t.one_way { "Run" } else { "Apply" })).clicked() {
+                } else if ui.add_enabled(!self.cat_busy, egui::Button::new(if t.one_way { "Run once" } else { "Enable" })).clicked() {
                     if t.risk == Risk::High { self.cat_confirm = Some(t.id.clone()); } else { self.cat_apply(t.id.clone(), false); }
                 }
             });
@@ -1624,6 +1632,12 @@ impl App {
             if t.risk == Risk::High { chip(ui, "SECURITY COST", bad()); } else if t.risk == Risk::Medium { chip(ui, "TRADE-OFF", warn()); }
             if mine { chip(ui, "APPLIED BY PITCREW", accent()); }
         });
+        match catalog::gain_label(t, &self.gains) {
+            Some((text, catalog::GainKind::Measured)) => { ui.label(RichText::new(format!("FPS: {text}")).color(good()).small().strong()); }
+            Some((text, catalog::GainKind::Claimed)) => { ui.label(RichText::new(format!("FPS: {text}. Not measured on your PC.")).color(info()).small()); }
+            None if t.cat == Cat::Fps || t.cat == Cat::Latency => { ui.label(RichText::new("FPS: no number yet. Auto-tune can measure it on your game.").weak().small()); }
+            None => {}
+        }
         ui.add_space(4.0);
     }
 
@@ -1638,13 +1652,45 @@ impl App {
             for c in Cat::ALL { if ui.add(egui::Button::selectable(self.cat_filter == Some(c), format!("{} {}", cat_icon(c), c.label()))).clicked() { self.cat_filter = Some(c); } }
         });
         ui.add(egui::TextEdit::singleline(&mut self.cat_search).hint_text("Search tweaks").desired_width(f32::INFINITY));
+        if self.gains_at.map_or(true, |t| t.elapsed() > Duration::from_secs(5)) { self.gains = if self.demo { HashMap::from([("g_hags".to_string(), (0.06, 0.09, "MapleStory".to_string()))]) } else { autotune::measured() }; self.gains_at = Some(Instant::now()); }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Order:").weak().small());
+            if ui.add(egui::Button::selectable(self.sort_by_gain, "Biggest FPS gain first")).clicked() { self.sort_by_gain = true; }
+            if ui.add(egui::Button::selectable(!self.sort_by_gain, "By group")).clicked() { self.sort_by_gain = false; }
+            ui.separator();
+            ui.label(RichText::new("Show:").weak().small());
+            let mut lvl = self.watch_settings.level.clone();
+            for (k, label) in [("safe", "Safe only"), ("balanced", "+ trade-offs"), ("all", "Everything")] { if ui.add(egui::Button::selectable(lvl == k, label)).clicked() { lvl = k.to_string(); } }
+            if lvl != self.watch_settings.level { self.watch_settings.level = lvl; watch::save_settings(&self.watch_settings); }
+            if !self.watch_settings.goals.is_empty() { ui.checkbox(&mut self.for_me, "Only what I asked for"); }
+        });
         ui.label(RichText::new("Green = measured gains in tests, blue = depends on the PC, grey = tests found no speed effect (included because people ask for them). Hover a name for details and the source.").weak().small());
         ui.add_space(4.0);
         let q = self.cat_search.to_lowercase();
-        let all = catalog::all();
+        let all = catalog::all_ref();
+        let goal_cats = catalog::goal_cats(&self.watch_settings.goals);
+        let level = self.watch_settings.level.clone();
+        let (on_now, mine_now, for_me) = (self.cat_on.clone(), self.cat_applied.clone(), self.for_me);
+        let visible = |t: &&catalog::Tw| -> bool {
+            (q.is_empty() || t.name.to_lowercase().contains(&q) || t.what.to_lowercase().contains(&q))
+                && (catalog::allowed_at(t, &level) || on_now.contains(&t.id) || mine_now.contains(&t.id))
+                && (!for_me || goal_cats.is_empty() || goal_cats.contains(&t.cat))
+        };
+        if self.sort_by_gain {
+            let mut list: Vec<&catalog::Tw> = all.iter().filter(|t| self.cat_filter.map_or(true, |f| f == t.cat)).filter(visible).collect();
+            list.sort_by(|a, b| catalog::gain_percent(b, &self.gains).partial_cmp(&catalog::gain_percent(a, &self.gains)).unwrap_or(std::cmp::Ordering::Equal));
+            if list.is_empty() { ui.label(RichText::new("Nothing matches. Try 'Everything' above or clear the search.").weak()); }
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("Ranked by FPS gain  ({})", list.len())).size(16.0).strong());
+                ui.add_space(4.0);
+                for t in list { self.tweak_row(ui, t); }
+            });
+        }
         for c in Cat::ALL {
+            if self.sort_by_gain { break; }
             if self.cat_filter.map_or(false, |f| f != c) { continue; }
-            let list: Vec<&catalog::Tw> = all.iter().filter(|t| t.cat == c && (q.is_empty() || t.name.to_lowercase().contains(&q) || t.what.to_lowercase().contains(&q))).collect();
+            let list: Vec<&catalog::Tw> = all.iter().filter(|t| t.cat == c).filter(visible).collect();
             if list.is_empty() { continue; }
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1668,6 +1714,88 @@ impl App {
                 if !open { self.cat_confirm = None; }
             } else { self.cat_confirm = None; }
         }
+    }
+}
+
+impl App {
+    /// First launch: why Pitcrew exists, what the person wants out of it, how far tweaks may go.
+    fn welcome(&mut self, root: &mut egui::Ui) {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(bg()).inner_margin(24)).show_inside(root, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(560.0));
+                ui.label(RichText::new("Welcome to Pitcrew").size(26.0).strong());
+                ui.label(RichText::new(format!("Step {} of 3", self.welcome_step + 1)).weak().small());
+                ui.add_space(10.0);
+                match self.welcome_step {
+                    0 => {
+                        ui.label(RichText::new("Why use this?").size(18.0).strong());
+                        ui.add_space(4.0);
+                        ui.label("Games that ran fine start to lag, stutter or load slowly, and most 'speed up your PC' advice online is wrong or only helps in some cases. Pitcrew looks at your actual PC and your actual games, finds what is really holding them back, and only suggests changes that can be shown to help.");
+                        ui.add_space(8.0);
+                        for (head, body) in [
+                            ("It measures, it doesn't guess", "Auto-tune tries each change on your game and keeps it only if frame rate really improves, run after run."),
+                            ("Every change can be undone", "Pitcrew remembers what each setting was before. Press Disable and it goes back."),
+                            ("No fake tweaks", "Things that tests show do nothing are labelled as such. Numbers from other sites are shown as claims, not promises."),
+                            ("Stays on your PC", "Nothing is uploaded. No drivers are installed. It only changes normal Windows settings."),
+                        ] {
+                            card(ui, |ui| { ui.set_width(ui.available_width()); ui.label(RichText::new(head).strong()); ui.label(RichText::new(body).small()); });
+                        }
+                    }
+                    1 => {
+                        ui.label(RichText::new("What do you want out of it?").size(18.0).strong());
+                        ui.label(RichText::new("Pick any. This only decides what Pitcrew shows you first.").weak().small());
+                        ui.add_space(6.0);
+                        for (k, label, hint) in [
+                            ("fps", "More FPS in games", "Higher frame rate and better 1% lows"),
+                            ("stutter", "Fix stutter and lag", "Smoother games, lower input delay"),
+                            ("loading", "Faster loading", "Game and Windows start-up times"),
+                            ("privacy", "Less clutter and tracking", "Turn off telemetry, ads and background junk"),
+                            ("slow", "Something specific got slow", "A game ran great before and now doesn't. Pitcrew will compare against how it used to run"),
+                        ] {
+                            let mut on = self.watch_settings.goals.iter().any(|g| g == k);
+                            if ui.checkbox(&mut on, RichText::new(label).strong()).changed() {
+                                self.watch_settings.goals.retain(|g| g != k);
+                                if on { self.watch_settings.goals.push(k.to_string()); }
+                            }
+                            ui.label(RichText::new(hint).weak().small());
+                            ui.add_space(4.0);
+                        }
+                    }
+                    _ => {
+                        ui.label(RichText::new("How far may Pitcrew go?").size(18.0).strong());
+                        ui.label(RichText::new("You can change this any time in Tweaks.").weak().small());
+                        ui.add_space(6.0);
+                        for (k, label, hint) in [
+                            ("safe", "Safe (recommended)", "Only changes with no real downside. Nothing that lowers security."),
+                            ("balanced", "Balanced", "Also changes with a small trade-off, which is always explained first."),
+                            ("all", "Everything", "All tweaks, including ones that lower security for speed. Each one asks you first."),
+                        ] {
+                            if ui.add(egui::Button::selectable(self.watch_settings.level == k, RichText::new(label).strong())).clicked() { self.watch_settings.level = k.to_string(); }
+                            ui.label(RichText::new(hint).weak().small());
+                            ui.add_space(4.0);
+                        }
+                        ui.add_space(4.0);
+                        ui.checkbox(&mut self.watch_settings.auto_watch, "Notice when I start a game, so it can be measured");
+                    }
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if self.welcome_step > 0 && ui.button("Back").clicked() { self.welcome_step -= 1; }
+                    if self.welcome_step < 2 {
+                        if ui.add(egui::Button::new(RichText::new("Next").strong())).clicked() { self.welcome_step += 1; }
+                    } else if ui.add(egui::Button::new(RichText::new("Start using Pitcrew").strong())).clicked() {
+                        self.watch_settings.onboarded = true;
+                        self.watch_shared.enabled.store(self.watch_settings.auto_watch, Ordering::Relaxed);
+                        if !self.demo { watch::save_settings(&self.watch_settings); }
+                        // Where to land: a specific slowdown goes to the game tools, tweaks-only goals to Tweaks.
+                        let g = &self.watch_settings.goals;
+                        self.for_me = !g.is_empty();
+                        self.tab = if g.iter().any(|x| x == "slow") { Tab::Tune } else if !g.is_empty() && g.iter().all(|x| x == "privacy" || x == "loading") { Tab::Tweaks } else { Tab::Tune };
+                    }
+                    if self.welcome_step == 0 && ui.link("Skip").clicked() { self.watch_settings.onboarded = true; if !self.demo { watch::save_settings(&self.watch_settings); } }
+                });
+            });
+        });
     }
 }
 

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pitcrew: honest Windows PC tuning for games</title>
+<meta name="description" content="Pitcrew finds what is really slowing your games down, tests each tweak on your own PC, and lets you undo every change. Free and open source.">
+<link rel="icon" href="logo.png">
+<style>
+:root{--bg:#0f1219;--card:#1a1d29;--line:#2a2e3d;--fg:#e8eaf0;--dim:#9aa0b4;--acc:#7c6cf6;--good:#4cc38a;--info:#4aa3ff}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7fb;--card:#fff;--line:#dfe2ec;--fg:#1a1d29;--dim:#5a6075;--acc:#5b49e0;--good:#1e8f5a;--info:#1a6fd0}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:880px;margin:0 auto;padding:0 20px 80px}
+header{display:flex;align-items:center;gap:12px;padding:22px 0}header img{width:36px;height:36px;border-radius:9px}header b{font-size:20px}
+header nav{margin-left:auto;display:flex;gap:18px}a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+.hero{padding:48px 0 28px}h1{font-size:clamp(32px,6vw,52px);line-height:1.1;margin:0 0 16px}
+.hero p{font-size:19px;color:var(--dim);max-width:640px;margin:0 0 26px}
+.btn{display:inline-block;background:var(--acc);color:#fff;padding:13px 22px;border-radius:10px;font-weight:600}.btn:hover{text-decoration:none;opacity:.92}
+.btn.alt{background:transparent;color:var(--fg);border:1px solid var(--line);margin-left:8px}
+small{color:var(--dim)}h2{font-size:26px;margin:56px 0 8px}.sub{color:var(--dim);margin:0 0 22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}.card h3{margin:0 0 6px;font-size:17px}.card p{margin:0;color:var(--dim);font-size:15px}
+.chip{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;padding:2px 8px;border-radius:5px;margin-right:6px;color:#0f1219}
+.g{background:var(--good)}.i{background:var(--info)}.n{background:#8b90a3}
+ol{padding-left:20px}ol li{margin:10px 0}
+table{width:100%;border-collapse:collapse;font-size:15px}td,th{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:600}
+footer{border-top:1px solid var(--line);padding:24px 0;color:var(--dim);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<header><img src="logo.png" alt=""><b>Pitcrew</b><nav><a href="#how">How it works</a><a href="#honest">Honesty</a><a href="#faq">FAQ</a><a href="https://github.com/TeknoGod/PitCrew">GitHub</a></nav></header>
+
+<section class="hero">
+<h1>Your game ran great.<br>Now it lags. Find out why.</h1>
+<p>Pitcrew looks at your PC and your games, finds what is actually holding them back, and tests each tweak on your own game before keeping it. Every change can be undone with one click.</p>
+<a class="btn" href="https://github.com/TeknoGod/PitCrew/releases/latest">Download for Windows</a><a class="btn alt" href="https://github.com/TeknoGod/PitCrew">View the source</a>
+<p><small>Free and open source. Windows 10 and 11. No account, nothing uploaded, no drivers installed.</small></p>
+</section>
+
+<h2>Why people use it</h2>
+<p class="sub">Most "speed up your PC" advice is either wrong or only helps some machines. Pitcrew is built around checking.</p>
+<div class="grid">
+<div class="card"><h3>A game got slower</h3><p>Pitcrew notices when you start a game, records how it runs, and tells you when it starts doing worse than it used to, and what changed.</p></div>
+<div class="card"><h3>I want more FPS</h3><p>Auto-tune tries each tweak in your game, several times over, and keeps only the ones that really raise frame rate or 1% lows.</p></div>
+<div class="card"><h3>Stutter and input lag</h3><p>A live monitor and overlay show whether the GPU, CPU, memory or drive is the limit, so you fix the right thing.</p></div>
+<div class="card"><h3>Slow loading and start-up</h3><p>See what launches with Windows, turn off what you do not need, and find the files filling your drive.</p></div>
+<div class="card"><h3>Less clutter and tracking</h3><p>Switch off telemetry, ads, and background junk with settings that are explained in plain language.</p></div>
+<div class="card"><h3>I just want it to be safe</h3><p>Choose "Safe only" and Pitcrew hides anything with a downside. Security-lowering tweaks stay hidden unless you ask for them.</p></div>
+</div>
+
+<h2 id="how">How it works</h2>
+<ol>
+<li><b>Tell it what you want.</b> On first launch, pick your goals (FPS, stutter, loading, privacy) and how far tweaks may go.</li>
+<li><b>Play your game.</b> Pitcrew watches for it and records frame times with Intel's PresentMon.</li>
+<li><b>Run Auto-tune.</b> Each tweak is switched on and off in turn, three times, in a balanced order. Only tweaks that are faster every time are kept.</li>
+<li><b>See the ranked list.</b> Tweaks are ordered by FPS gain, with Enable and Disable on every row. Your own measurements come first.</li>
+</ol>
+
+<h2 id="honest">Straight about the numbers</h2>
+<p class="sub">Every FPS figure is labelled by where it comes from.</p>
+<table>
+<tr><td><span class="chip g">MEASURED</span></td><td>Tested on your PC, in your game. These are the only numbers Pitcrew stands behind.</td></tr>
+<tr><td><span class="chip i">CLAIMED</span></td><td>A range published by another site, shown with the site's name and marked "not measured on your PC". It is a lead to test, not a promise.</td></tr>
+<tr><td><span class="chip n">NO SPEED EFFECT</span></td><td>Tests found no frame-rate gain. Included because people ask about them, and labelled so you are not misled. Some, like turning off tracking, are worth doing for other reasons.</td></tr>
+</table>
+<p>Tweaks that need a restart say so before you click, and Pitcrew reminds you afterwards. Tweaks that lower security carry a clear warning and ask first.</p>
+
+<h2 id="faq">Questions</h2>
+<div class="grid">
+<div class="card"><h3>Is it safe?</h3><p>Pitcrew changes ordinary Windows settings and remembers the original value of each. Disable puts it back. It never installs drivers or kernel code.</p></div>
+<div class="card"><h3>Does it need administrator rights?</h3><p>Most tweaks and frame-time capture do. Pitcrew tells you and can restart itself as administrator.</p></div>
+<div class="card"><h3>Does it send my data anywhere?</h3><p>No. Everything stays on your PC. The only network use is checking GitHub for updates.</p></div>
+<div class="card"><h3>Where do the tweaks come from?</h3><p>Pitcrew's own research plus the open tuning community, including <a href="https://github.com/valleyofdoom/PC-Tuning">PC-Tuning</a> and <a href="https://github.com/ChrisTitusTech/winutil">WinUtil</a>. Settings are re-expressed with Pitcrew's own explanations. See THIRD-PARTY.txt in the repo.</p></div>
+<div class="card"><h3>Will it make my PC 30% faster?</h3><p>No. Real gains are usually a few percent, bigger when something is actually wrong. Pitcrew will tell you when there is nothing to gain.</p></div>
+<div class="card"><h3>Found a bug or a bad tweak?</h3><p><a href="https://github.com/TeknoGod/PitCrew/issues">Open an issue</a>. Wrong claims get fixed or removed.</p></div>
+</div>
+
+<h2>Get it</h2>
+<p><a class="btn" href="https://github.com/TeknoGod/PitCrew/releases/latest">Download the latest installer</a></p>
+<p><small>Windows may show a SmartScreen notice because the installer is not code-signed yet. Choose "More info", then "Run anyway", or build it yourself from the source.</small></p>
+
+<footer>Pitcrew is open source. Not affiliated with Microsoft, Intel, NVIDIA or AMD. Performance figures vary by PC.</footer>
+</main>
+</body>
+</html>
