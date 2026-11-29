@@ -224,8 +224,8 @@ pub fn save_history(file: &std::path::Path, all: &[Summary]) {
 pub fn history_file() -> PathBuf { data_dir().join("sessions.json") }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Settings { pub auto_watch: bool, pub extra: Vec<String> }
-impl Default for Settings { fn default() -> Self { Settings { auto_watch: true, extra: vec![] } } }
+pub struct Settings { pub auto_watch: bool, pub extra: Vec<String>, pub experimental: bool, pub presentmon: bool }
+impl Default for Settings { fn default() -> Self { Settings { auto_watch: true, extra: vec![], experimental: false, presentmon: false } } }
 
 pub fn load_settings() -> Settings {
     let v = std::fs::read_to_string(data_dir().join("settings.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
@@ -233,13 +233,15 @@ pub fn load_settings() -> Settings {
     Settings {
         auto_watch: v.get("auto_watch").and_then(|x| x.as_bool()).unwrap_or(true),
         extra: v.get("extra").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default(),
+        experimental: v.get("experimental").and_then(|x| x.as_bool()).unwrap_or(false),
+        presentmon: v.get("presentmon").and_then(|x| x.as_bool()).unwrap_or(false),
     }
 }
 
 pub fn save_settings(s: &Settings) {
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("settings.json"), json!({"auto_watch": s.auto_watch, "extra": s.extra}).to_string());
+    let _ = std::fs::write(dir.join("settings.json"), json!({"auto_watch": s.auto_watch, "extra": s.extra, "experimental": s.experimental, "presentmon": s.presentmon}).to_string());
 }
 
 // ---------- the background watcher ----------

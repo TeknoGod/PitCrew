@@ -6,6 +6,8 @@ pub struct Tweak {
     pub name: &'static str,
     pub description: &'static str,
     pub reversible: bool,
+    /// PowerShell expression: true when this PC is ALREADY in the state the tweak would create (empty = not checkable).
+    pub check: &'static str,
     pub apply: &'static str,
     pub revert: &'static str,
 }
@@ -16,6 +18,7 @@ pub const TWEAKS: &[Tweak] = &[
         id: "power_high", name: "Switch to High performance power plan",
         description: "Stops the CPU being capped by Power saver. Remembers your previous plan. Not recommended on laptops (more heat/noise).",
         reversible: true,
+        check: r#"((powercfg /getactivescheme | Out-String) -match '(8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c|e9a42b02-d5df-448d-aa00-03f14749eb61)')"#,
         apply: r#"
 $cur = ((powercfg /getactivescheme | Out-String) -replace '(?s).*?([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}).*','$1')
 New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
@@ -34,6 +37,7 @@ Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_power_high -ErrorAction
         id: "game_mode", name: "Enable Windows Game Mode",
         description: "Asks Windows to prioritise a running game and hold back background updates/driver installs while you play. Small but free.",
         reversible: true,
+        check: r#"& { $v=(Get-ItemProperty 'HKCU:\Software\Microsoft\GameBar' -ErrorAction SilentlyContinue).AutoGameModeEnabled; ($null -eq $v) -or ($v -eq 1) }"#,
         apply: r#"
 $k='HKCU:\Software\Microsoft\GameBar'
 New-Item -Path $k -Force | Out-Null
@@ -54,6 +58,7 @@ Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_game_mode -ErrorAction 
         id: "transparency_off", name: "Turn off transparency effects",
         description: "Saves a little GPU/CPU on weak or integrated graphics. Changes the look slightly. Takes effect immediately.",
         reversible: true,
+        check: r#"((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).EnableTransparency -eq 0)"#,
         apply: r#"
 $k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 $prev=(Get-ItemProperty $k -ErrorAction SilentlyContinue).EnableTransparency
@@ -73,6 +78,7 @@ Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_transparency_off -Error
         id: "mpo_off", name: "Disable Multiplane Overlay (MPO)",
         description: "Community/NVIDIA workaround for flickering, alt-tab stutter and driver crashes on RTX 20-50, GTX 16 and Radeon RX 5000-9000 cards. Sets the Dwm 'OverlayTestMode' value. Needs 'Run as administrator' and a reboot. Only apply if you have those symptoms.",
         reversible: true,
+        check: r#"((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' -ErrorAction SilentlyContinue).OverlayTestMode -eq 5)"#,
         apply: r#"
 $k='HKLM:\SOFTWARE\Microsoft\Windows\Dwm'
 New-ItemProperty -Path $k -Name OverlayTestMode -Value 5 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
@@ -88,6 +94,7 @@ Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_mpo_off -ErrorAction Si
         id: "game_dvr_off", name: "Turn off background game recording (Game DVR)",
         description: "Stops Windows recording gameplay in the background, which costs a little GPU and disk time. Skip it if you use Xbox Game Bar clips. Takes effect next time a game starts.",
         reversible: true,
+        check: r#"((Get-ItemProperty 'HKCU:\System\GameConfigStore' -ErrorAction SilentlyContinue).GameDVR_Enabled -eq 0)"#,
         apply: r#"
 $k='HKCU:\System\GameConfigStore'
 New-Item -Path HKCU:\Software\Pitcrew -Force | Out-Null
@@ -113,6 +120,7 @@ Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_game_dvr_off -ErrorActi
         id: "mouse_accel_off", name: "Turn off mouse acceleration (Enhance pointer precision)",
         description: "Makes mouse movement 1:1 so aim and cursor feel consistent. This is about feel, not frame rate. Takes effect after you sign out and back in.",
         reversible: true,
+        check: r#"((Get-ItemProperty 'HKCU:\Control Panel\Mouse' -ErrorAction SilentlyContinue).MouseSpeed -eq '0')"#,
         apply: r#"
 $k='HKCU:\Control Panel\Mouse'
 $c=Get-ItemProperty $k
@@ -134,6 +142,7 @@ Remove-ItemProperty HKCU:\Software\Pitcrew -Name applied_mouse_accel_off -ErrorA
         id: "temp_clean", name: "Delete temp files older than 7 days",
         description: "Clears your user temp folder of files not touched for a week. Files in use are skipped. This CANNOT be undone (the files are deleted, not moved).",
         reversible: false,
+        check: r#""#,
         apply: r#"
 $before=(Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
 Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { -not $_.PSIsContainer -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) } | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -142,6 +151,22 @@ $after=(Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | 
         revert: "",
     },
 ];
+
+/// Ids of tweaks whose end state is already true on this PC, whoever set it (you, Windows or another tool).
+pub fn already_on() -> Vec<String> {
+    let mut script = String::from("$ErrorActionPreference='SilentlyContinue'\n$r=@{}\n");
+    for t in TWEAKS.iter().filter(|t| !t.check.is_empty()) {
+        script.push_str(&format!("try {{ $r['{}'] = [bool]({}) }} catch {{ $r['{}'] = $false }}\n", t.id, t.check, t.id));
+    }
+    script.push_str("$r | ConvertTo-Json -Compress\n");
+    parse_state(&run_ps(&script).unwrap_or_default())
+}
+
+pub fn parse_state(json: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(json.trim()).ok()
+        .and_then(|v| v.as_object().map(|o| o.iter().filter(|(_, v)| v.as_bool() == Some(true)).map(|(k, _)| k.clone()).collect()))
+        .unwrap_or_default()
+}
 
 pub fn find(id: &str) -> Option<&'static Tweak> { TWEAKS.iter().find(|t| t.id == id) }
 
@@ -176,3 +201,19 @@ pub fn applied_ids() -> Vec<String> {
 
 #[allow(dead_code)]
 pub const _HIGH_PERF: &str = GUID_HIGH_PERF;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn state_parsing() {
+        let mut on = parse_state(r#"{"power_high":true,"game_mode":false,"mpo_off":true}"#);
+        on.sort();
+        assert_eq!(on, vec!["mpo_off", "power_high"]);
+        assert!(parse_state("").is_empty() && parse_state("garbage").is_empty());
+    }
+    #[test]
+    fn every_checkable_tweak_has_a_check() {
+        for t in TWEAKS { if t.reversible { assert!(!t.check.is_empty(), "{} needs a check", t.id); } }
+    }
+}

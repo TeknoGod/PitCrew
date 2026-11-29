@@ -1,7 +1,7 @@
 // Release builds on Windows are GUI programs: no black console window behind the app.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod community; mod cpu; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util; mod watch;
+mod community; mod cpu; mod deep; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util; mod watch;
 mod app;
 
 fn text_report(demo: bool) {

@@ -24,7 +24,7 @@ Pitcrew checks GitHub for new releases when it starts and shows an **Update now*
 | **Community fixes** | Fixes people found on GitHub and forums, matched to your GPU, with symptoms, risk and how to undo. Includes the MPO fix for flicker and alt-tab stutter (see [MPO-GPU-FIX](https://github.com/RedDot-3ND7355/MPO-GPU-FIX)). |
 | **Drivers** | Driver age per GPU, links to the official vendor pages, and one-click installs from Windows Update or approved vendor packages via winget. |
 | **Tools for your PC** | Utilities chosen for your hardware and your findings: vendor tools (NVIDIA App, Samsung Magician, SeaTools...), HWiNFO, CrystalDiskInfo, DDU for clean GPU reinstalls, and more. |
-| **Safe tweaks** | Small, single-purpose changes that can be reverted to your exact previous value (power plan, Game Mode, background game recording, mouse acceleration, transparency, MPO). |
+| **Safe tweaks** | Small, single-purpose changes that can be reverted to your exact previous value (power plan, Game Mode, background game recording, mouse acceleration, transparency, MPO). Pitcrew reads the real state first, so anything already set (by you, Windows or another tool) is shown as **Already on** and is never offered again or touched. |
 | **Guides** | Step-by-step guides the findings link to: XMP/EXPO, SSD upgrade, clean driver install, Defender exclusion, RAM test and more. |
 
 ## How the game watcher works
@@ -34,6 +34,16 @@ Pitcrew checks GitHub for new releases when it starts and shows an **Update now*
 - A "load" is the first burst of heavy disk reading after the game starts. Once there are three sessions of a game, a load that is both 50% slower than your median and at least 10 seconds slower is flagged.
 - Sessions are saved in `%APPDATA%\Pitcrew\sessions.json` (newest 30 per game). Nothing leaves your PC. You can turn watching off in Game Doctor.
 - It can't know how a game loaded before Pitcrew started watching, so the first few sessions only build the baseline.
+
+## Experimental: see what the game itself is doing
+
+Off by default. Turn it on in **Game Doctor**. For about 30 seconds it reads Windows' own performance data for the game's process (GPU use, video memory, its busiest CPU thread, disk and memory pressure) and names the bottleneck with the numbers that prove it: *GPU-bound*, *one CPU thread maxed*, *disk*, *memory*, or *nothing on this PC is the limit*.
+
+With **Also record real frame times** it also captures average FPS, 1% and 0.1% lows and stutters through [PresentMon](https://github.com/GameTechDev/PresentMon) (Intel, MIT license). Pitcrew downloads it once from its official releases, checks the SHA-256 GitHub publishes for the file, and needs to run as administrator for it.
+
+Every capture is saved (`%APPDATA%\Pitcrew\captures.json`), so the next one shows a **measured before/after**, for example `Average 52 -> 61 FPS (+17%)`, together with which Pitcrew tweaks changed in between. Compare like with like: same place in the game, same settings.
+
+Pitcrew never injects code into a game and never reads its memory. Even so, some online games' anti-cheat is strict about any monitoring tool, so check the game's rules first. This feature is experimental and untested against every game and every PresentMon version.
 
 ## Safety, in plain words
 

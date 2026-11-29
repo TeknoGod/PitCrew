@@ -1,4 +1,5 @@
 use crate::community;
+use crate::deep;
 use crate::drivers::{self, DriverItem, DriverStatus};
 use crate::game::{self, GameReport};
 use crate::guides;
@@ -28,6 +29,8 @@ enum Msg {
     UpdateFound(Result<Option<Update>, String>),
     UpdateFailed(String),
     Watch(watch::Event),
+    TweakState(Vec<String>),
+    Deep(Result<(deep::DeepReport, deep::Verdict, Option<String>), String>),
 }
 
 fn tab_from_name(n: Option<&str>) -> Tab {
@@ -78,13 +81,17 @@ pub struct App {
     last_session: Option<(watch::Summary, watch::Verdict)>,
     history: Vec<watch::Summary>,
     notice: Option<String>,
+    tweak_on: Vec<String>,
+    deep_busy: bool,
+    deep_result: Option<(deep::DeepReport, deep::Verdict, Option<String>)>,
 }
 
 impl App {
     pub fn new(demo: bool, no_update_check: bool, start_tab: Option<&str>, ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
         theme(&ctx);
-        let settings = watch::load_settings();
+        let mut settings = watch::load_settings();
+        if demo { settings.experimental = true; settings.presentmon = true; }
         let shared = Arc::new(watch::Shared { enabled: AtomicBool::new(settings.auto_watch), extra: Mutex::new(settings.extra.clone()) });
         if !demo {
             let (wtx, wctx) = (tx.clone(), ctx.clone());
@@ -98,7 +105,8 @@ impl App {
             started_text: String::new(), update: None, update_note: None, update_busy: false,
             extra_text: settings.extra.join(", "), watch_settings: settings, watch_shared: shared,
             watching: None, last_session: if demo { Some(watch::demo_session()) } else { None },
-            history: if demo { vec![] } else { watch::load_history(&watch::history_file()) }, notice: None,
+            history: if demo { vec![] } else { watch::load_history(&watch::history_file()) }, notice: None, tweak_on: if demo { vec!["power_high".into()] } else { vec![] }, deep_busy: false,
+            deep_result: if demo { let d = deep::demo(); let v = deep::diagnose(d.counters.as_ref(), d.frames.as_ref()); Some((d, v, Some("Average 52 -> 61 FPS (+17%), 1% low 29 -> 34 (+17%). Newly on since then: power_high.".into()))) } else { None },
         };
         app.start_scan();
         if !no_update_check { app.check_update(); }
@@ -113,6 +121,7 @@ impl App {
             let r = scan::scan(demo);
             let _ = tx.send(Msg::Scanned(r));
             let _ = tx.send(Msg::Applied(tweaks::applied_ids()));
+            let _ = tx.send(Msg::TweakState(tweaks::already_on()));
             ctx.request_repaint();
             let _ = tx.send(Msg::Health(health::scan(demo)));
             ctx.request_repaint();
@@ -127,6 +136,7 @@ impl App {
             let r = if apply { tweaks::apply(t, rp) } else { tweaks::revert(t) };
             let _ = tx.send(Msg::TweakDone(r.map(|m| format!("{}: {m}", t.name))));
             let _ = tx.send(Msg::Applied(tweaks::applied_ids()));
+            let _ = tx.send(Msg::TweakState(tweaks::already_on()));
             ctx.request_repaint();
         });
     }
@@ -152,6 +162,24 @@ impl App {
                 std::process::exit(0);
             }
             Err(e) => { let _ = tx.send(Msg::UpdateFailed(e)); ctx.request_repaint(); }
+        });
+    }
+
+    fn run_deep(&mut self, game: String) {
+        self.deep_busy = true;
+        self.error = None;
+        let (tx, ctx, frames, on) = (self.tx.clone(), self.ctx.clone(), self.watch_settings.presentmon, self.tweak_on.clone());
+        std::thread::spawn(move || {
+            let r = deep::capture(&game, deep::DEFAULT_SECS, frames, on).map(|rep| {
+                let file = deep::captures_file();
+                let prev = deep::load_past(&file).into_iter().rev().find(|p| p.game == rep.game && p.avg_fps.is_some());
+                let note = prev.as_ref().and_then(|p| deep::compare(p, &rep));
+                let verdict = deep::diagnose(rep.counters.as_ref(), rep.frames.as_ref());
+                deep::save_capture(&file, &rep);
+                (rep, verdict, note)
+            });
+            let _ = tx.send(Msg::Deep(r));
+            ctx.request_repaint();
         });
     }
 
@@ -203,6 +231,11 @@ impl App {
                     self.log.push(match r { Ok(m) => format!("OK  {m}"), Err(e) => format!("ERR {e}") });
                 }
                 Msg::Applied(a) => self.applied = a,
+                Msg::TweakState(t) => self.tweak_on = t,
+                Msg::Deep(r) => {
+                    self.deep_busy = false;
+                    match r { Ok(x) => self.deep_result = Some(x), Err(e) => { self.deep_result = None; self.error = Some(e); } }
+                }
                 Msg::Health(Ok(h)) => {
                     if let Some(si) = &self.info { self.health_recs = health::findings(&h, si); }
                     self.health = Some(h);
@@ -324,7 +357,7 @@ fn link_button(ui: &mut egui::Ui, label: &str, url: &str) {
     if ui.link(label).on_hover_text(url).clicked() { util::open_target(url); }
 }
 
-fn show_recs(ui: &mut egui::Ui, recs: &[Rec]) -> Option<(Tab, Option<&'static str>)> {
+fn show_recs(ui: &mut egui::Ui, recs: &[Rec], on: &[String]) -> Option<(Tab, Option<&'static str>)> {
     let mut goto = None;
     for r in recs {
         card(ui, |ui| {
@@ -339,7 +372,10 @@ fn show_recs(ui: &mut egui::Ui, recs: &[Rec]) -> Option<(Tab, Option<&'static st
             if let Some(t) = &r.tradeoff { ui.label(RichText::new(format!("Trade-off: {t}")).color(Color32::from_rgb(230, 190, 120))); }
             ui.horizontal(|ui| {
                 if let Some(g) = r.guide { if ui.button("Open guide").clicked() { goto = Some((Tab::Guides, Some(g))); } }
-                if r.tweak.is_some() && ui.button("Go to tweak").clicked() { goto = Some((Tab::Tweaks, None)); }
+                if let Some(t) = r.tweak {
+                    if on.iter().any(|x| x == t) { chip(ui, "ALREADY ON", GOOD); }
+                    else if ui.button("Go to tweak").clicked() { goto = Some((Tab::Tweaks, None)); }
+                }
             });
         });
     }
@@ -511,7 +547,7 @@ impl App {
         let top: Vec<Rec> = all.iter().filter(|r| r.severity >= Severity::Warn).take(3).cloned().collect();
         if !top.is_empty() {
             ui.label(RichText::new("Fix these first").size(18.0).strong());
-            if let Some((t, g)) = show_recs(ui, &top) { self.tab = t; if let Some(g) = g { self.guide = g; } }
+            if let Some((t, g)) = show_recs(ui, &top, &self.tweak_on) { self.tab = t; if let Some(g) = g { self.guide = g; } }
             if all.len() > top.len() && ui.link(format!("See all {} findings", all.len())).clicked() { self.tab = Tab::Recs; }
             ui.add_space(8.0);
         }
@@ -541,7 +577,7 @@ impl App {
 
     fn recs_tab(&mut self, ui: &mut egui::Ui) {
         if self.recs.is_empty() { ui.label("Nothing to flag. This PC looks well set up."); }
-        if let Some((t, g)) = show_recs(ui, &self.recs) { self.tab = t; if let Some(g) = g { self.guide = g; } }
+        if let Some((t, g)) = show_recs(ui, &self.recs, &self.tweak_on) { self.tab = t; if let Some(g) = g { self.guide = g; } }
     }
 
     fn drivers_tab(&mut self, ui: &mut egui::Ui) {
@@ -591,19 +627,25 @@ impl App {
         ui.label(RichText::new("Each tweak below is small, does one thing, and (except temp cleanup) can be reverted to your exact previous value.").weak());
         ui.add_space(6.0);
         let mut action: Option<(&'static str, bool)> = None;
-        for t in tweaks::TWEAKS {
-            let applied = self.applied.iter().any(|a| a == t.id);
+        // Show what is already on first-hand, so nothing is offered that is already done.
+        let mut order: Vec<&tweaks::Tweak> = tweaks::TWEAKS.iter().collect();
+        order.sort_by_key(|t| self.tweak_on.iter().any(|x| x == t.id));
+        for t in order {
+            let by_us = self.applied.iter().any(|a| a == t.id);
+            let already = !by_us && self.tweak_on.iter().any(|a| a == t.id);
             card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t.name).strong());
-                    if applied { ui.label(RichText::new("applied").color(Color32::from_rgb(90, 200, 120))); }
-                    if !t.reversible { ui.label(RichText::new("cannot be undone").color(Color32::from_rgb(220, 70, 70))); }
+                    if by_us { chip(ui, "APPLIED BY PITCREW", GOOD); }
+                    else if already { chip(ui, "ALREADY ON", GOOD); }
+                    if !t.reversible { chip(ui, "CANNOT BE UNDONE", BAD); }
                 });
                 ui.label(t.description);
+                if already { ui.label(RichText::new("This PC is already set this way (by you, Windows or another tool), so there is nothing to do. Pitcrew didn't make the change, so it won't undo it either.").weak()); }
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.busy && !applied, egui::Button::new(if t.reversible { "Apply" } else { "Run" })).clicked() { action = Some((t.id, true)); }
-                    if t.reversible && ui.add_enabled(!self.busy && applied, egui::Button::new("Revert")).clicked() { action = Some((t.id, false)); }
+                    if !already && ui.add_enabled(!self.busy && !by_us, egui::Button::new(if t.reversible { "Apply" } else { "Run" })).clicked() { action = Some((t.id, true)); }
+                    if t.reversible && by_us && ui.add_enabled(!self.busy, egui::Button::new("Revert")).clicked() { action = Some((t.id, false)); }
                 });
             });
         }
@@ -649,7 +691,7 @@ impl App {
                 ui.label(format!("Undo: {}", f.undo));
                 ui.horizontal_wrapped(|ui| {
                     for (l, u) in f.sources { link_button(ui, l, u); }
-                    if f.tweak.is_some() && ui.button("Go to tweak").clicked() { go_tweaks = true; }
+                    if let Some(t) = f.tweak { if self.tweak_on.iter().any(|x| x == t) { chip(ui, "ALREADY ON", GOOD); } else if ui.button("Go to tweak").clicked() { go_tweaks = true; } }
                 });
             });
         }
@@ -707,7 +749,7 @@ impl App {
         ui.label(format!("Based on Windows' own logs for the last {} days, drive health counters and a snapshot of what is running now.", health::WINDOW_DAYS));
         ui.add_space(4.0);
         if self.health_recs.is_empty() { ui.label(RichText::new("Nothing alarming in the logs. No driver crashes, hardware errors or disk errors found.").color(Color32::from_rgb(90, 200, 120))); }
-        if let Some((t, g)) = show_recs(ui, &self.health_recs) { self.tab = t; if let Some(g) = g { self.guide = g; } }
+        if let Some((t, g)) = show_recs(ui, &self.health_recs, &self.tweak_on) { self.tab = t; if let Some(g) = g { self.guide = g; } }
 
         ui.add_space(8.0);
         ui.heading("What is using the PC right now");
@@ -767,7 +809,7 @@ impl App {
                 ui.label(format!("{load}; ran {:.0} min; peak {:.1} GB RAM", sum.duration_s / 60.0, sum.peak_ram_mb / 1024.0));
                 if let Some(b) = verdict.baseline_secs { ui.label(RichText::new(format!("Your usual: about {b:.0} s (from {} earlier sessions)", verdict.previous_sessions)).weak()); }
                 ui.add_space(6.0);
-                goto = show_recs(ui, &verdict.recs);
+                goto = show_recs(ui, &verdict.recs, &self.tweak_on);
                 if verdict.slower {
                     ui.add_space(4.0);
                     match (verdict.last_good_unix, &self.health) {
@@ -805,8 +847,65 @@ impl App {
                 });
             });
         }
+        self.deep_section(ui);
         ui.label(RichText::new("Check one program now").size(18.0).strong());
         ui.add_space(4.0);
+    }
+
+    fn deep_section(&mut self, ui: &mut egui::Ui) {
+        let mut save = false;
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("See what the game itself is doing").size(17.0).strong());
+                chip(ui, "EXPERIMENTAL", WARN);
+            });
+            ui.label("Normally Pitcrew can only see what the PC does around a game. This reads Windows' own performance data for the game's process (GPU use, video memory, its busiest CPU thread, disk and memory pressure), names the bottleneck with the numbers that prove it, and can record real frame times. Run it again after a change to get a measured before/after.");
+            if ui.checkbox(&mut self.watch_settings.experimental, "Enable experimental deep capture").changed() { save = true; }
+            if self.watch_settings.experimental {
+                ui.label(RichText::new("Pitcrew never injects code into the game or reads its memory. Even so, some online games' anti-cheat is strict about any monitoring tool. If the game has one, check its rules first. Use at your own risk.").color(WARN).small());
+                if ui.checkbox(&mut self.watch_settings.presentmon, "Also record real frame times (FPS, 1% lows, stutters)").changed() { save = true; }
+                if self.watch_settings.presentmon {
+                    ui.label(RichText::new("Uses PresentMon (Intel, open source, MIT). It is downloaded once from github.com/GameTechDev/PresentMon, checked against the SHA-256 GitHub publishes, and needs 'Run as administrator'.").weak().small());
+                }
+                let target = self.watching.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| self.game_query.trim().to_string());
+                ui.horizontal(|ui| {
+                    ui.label("Program:");
+                    if let Some((n, _)) = &self.watching { ui.label(RichText::new(format!("{n} (running now)")).color(GOOD)); }
+                    else { ui.add(egui::TextEdit::singleline(&mut self.game_query).hint_text("e.g. MapleStory").desired_width(200.0)); }
+                    let can = !self.deep_busy && target.len() >= 2;
+                    if ui.add_enabled(can, egui::Button::new(format!("Capture {} seconds", deep::DEFAULT_SECS))).clicked() { self.run_deep(game::clean_query(&target).unwrap_or(target.clone())); }
+                    if self.deep_busy { ui.spinner(); ui.label("Capturing... keep playing normally (about a minute)"); }
+                });
+                ui.label(RichText::new("Start the game first and capture while the problem is happening, for example on the loading screen or in the laggy area.").weak().small());
+            }
+        });
+        if save { watch::save_settings(&self.watch_settings); }
+
+        if let Some((rep, verdict, cmp)) = self.deep_result.clone() {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let col = match verdict.kind { deep::Kind::NotThePc => GOOD, deep::Kind::Unclear => MUTED, _ => WARN };
+                ui.label(RichText::new(format!("{}: {}", rep.game, verdict.headline)).size(19.0).strong().color(col));
+                for e in &verdict.evidence { ui.label(RichText::new(e).weak()); }
+                ui.add_space(4.0);
+                for a in &verdict.advice { ui.label(format!("-  {a}")); }
+                if let Some(fr) = &rep.frames {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Frame times").strong());
+                    ui.label(format!("{:.0} FPS average, {:.0} FPS 1% low, {:.0} FPS 0.1% low. Worst frame {:.0} ms. {} stutter{} (frames more than 2.5x the usual) in {} frames.",
+                        fr.avg_fps, fr.low1_fps, fr.low01_fps, fr.worst_ms, fr.stutters, if fr.stutters == 1 { "" } else { "s" }, fr.frames));
+                } else if let Some(n) = &rep.frame_note { ui.add_space(4.0); ui.label(RichText::new(format!("No frame times: {n}")).color(WARN)); }
+                if let Some(c) = &rep.counters {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("What the game was using").strong());
+                    ui.label(format!("GPU {:.0}% busy (peak {:.0}%), video memory {:.1} GB, busiest CPU thread {:.0}% of a core, whole game {:.1} cores, disk {:.0}% busy, {:.1} GB RAM free, {:.0} hard faults/s.",
+                        c.gpu_pct, c.gpu_pct_peak, c.vram_mb / 1024.0, c.main_thread_pct, c.cores, c.disk_busy_pct, c.free_ram_mb / 1024.0, c.pages_in_per_s));
+                }
+                if let Some(t) = &cmp { ui.add_space(6.0); ui.label(RichText::new("Compared with your last capture").strong()); ui.label(t); }
+                else if rep.frames.is_some() { ui.add_space(6.0); ui.label(RichText::new("This is your first frame-time capture of this game. Change something, capture again, and Pitcrew shows the measured difference.").weak()); }
+            });
+        }
     }
 
     fn game_tab(&mut self, ui: &mut egui::Ui, _si: &SystemInfo) {
@@ -835,7 +934,7 @@ impl App {
                 sm.seconds, sm.game_cores, sm.game_ram_mb / 1024.0, sm.game_read_mbs, sm.disk_busy_pct, sm.defender_cores, sm.ram_free_mb));
         }
         ui.add_space(4.0);
-        if let Some((t, g)) = show_recs(ui, &self.game_recs) { self.tab = t; if let Some(g) = g { self.guide = g; } }
+        if let Some((t, g)) = show_recs(ui, &self.game_recs, &self.tweak_on) { self.tab = t; if let Some(g) = g { self.guide = g; } }
         if let (Some(h), Some(_)) = (self.health.clone(), self.started_day()) {
             ui.add_space(6.0);
             ui.heading("Changes around when it started");

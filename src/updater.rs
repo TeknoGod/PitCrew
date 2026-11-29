@@ -75,6 +75,19 @@ pub fn check() -> Result<Option<Update>, String> {
     }
 }
 
+/// Download `url` to `out` and check its SHA-256 against `expected_sha` (lowercase hex). On a mismatch the file is deleted.
+pub fn download_verified(url: &str, out: &std::path::Path, expected_sha: &str) -> Result<(), String> {
+    if let Some(dir) = out.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+    let _ = std::fs::remove_file(out);
+    let script = format!("{PS_HEADERS}Invoke-WebRequest -Uri $env:PITCREW_URL -OutFile $env:PITCREW_OUT -UseBasicParsing -Headers @{{'User-Agent'='Pitcrew'}}\n(Get-FileHash -Algorithm SHA256 -LiteralPath $env:PITCREW_OUT).Hash");
+    let got = run_ps_env(&script, &[("PITCREW_URL", url), ("PITCREW_OUT", &out.to_string_lossy())])?;
+    if !got.trim().eq_ignore_ascii_case(expected_sha.trim()) {
+        let _ = std::fs::remove_file(out);
+        return Err("The download doesn't match the publisher's checksum, so it was thrown away.".into());
+    }
+    Ok(())
+}
+
 /// Download, verify and swap in the new exe. The caller should then start the new copy and exit.
 pub fn apply(u: &Update) -> Result<std::path::PathBuf, String> {
     if !cfg!(windows) { return Err("Updating only works on Windows.".into()); }
