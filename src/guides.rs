@@ -153,6 +153,16 @@ pub const GUIDES: &[Guide] = &[
             "Turn off RGB lighting effects on the mouse and keyboard if you want the most consistent polling.",
             "Make sure the graphics card runs at its full PCIe speed (GPU-Z > Bus Interface), and that nothing else is eating bandwidth on the connection while you play.",
         ], link: Some(("valleyofdoom/PC-Tuning (evidence-oriented, benchmark everything)", "https://github.com/valleyofdoom/PC-Tuning")) },
+    Guide { id: "system_protection", title: "Turn on System Protection (restore points)",
+        summary: "Windows can only make restore points on drives that have System Protection on. If it's off, Pitcrew can't make its safety restore point.",
+        steps: &[
+            "Press Start, type 'Create a restore point' and open it. This opens System Properties on the System Protection tab.",
+            "Select your Windows drive (usually C:) in the list and click Configure.",
+            "Choose 'Turn on system protection', set the maximum usage to about 3-5% of the drive, and click OK.",
+            "If Configure is greyed out or you get an error about a disabled service, press Win+R, type services.msc, and make sure 'Volume Shadow Copy' and 'Microsoft Software Shadow Copy Provider' are set to Manual (not Disabled). Some 'optimizer' tools disable these.",
+            "Back in Pitcrew, apply the tweak again with the restore point option on. By default Windows allows one automatic restore point per 24 hours, so a second one the same day may be skipped.",
+            "You can skip restore points for Pitcrew's own tweaks: each one stores your previous value and can be reverted from the Safe tweaks tab. A restore point matters more for driver installs.",
+        ], link: None },
 ];
 
 pub fn find(id: &str) -> Option<&'static Guide> { GUIDES.iter().find(|g| g.id == id) }

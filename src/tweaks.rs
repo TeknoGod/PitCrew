@@ -193,7 +193,19 @@ pub fn create_restore_point() -> Result<String, String> {
     run_ps(r#"
 Checkpoint-Computer -Description 'Pitcrew before tweak' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
 'Restore point created.'"#)
-    .map_err(|e| format!("Could not create a restore point (needs 'Run as administrator' and System Protection turned on): {e}"))
+    .map_err(|e| restore_point_error(&e))
+}
+
+/// Windows' own error is a wall of PowerShell text; say what it means and what to do. Nothing has been changed when this is shown.
+pub fn restore_point_error(raw: &str) -> String {
+    let l = raw.to_lowercase();
+    if l.contains("servicedisabled") || l.contains("enabled devices") || l.contains("disabled") {
+        "System Protection is turned off on this PC, so Windows can't make a restore point. Nothing was changed. Either turn it on (Guides > Turn on System Protection) or untick 'Create a System Restore point' and apply again; Pitcrew tweaks can be reverted from the Safe tweaks tab either way.".into()
+    } else if l.contains("access") || l.contains("denied") || l.contains("administrator") {
+        "Windows refused to make a restore point: start Pitcrew with 'Run as administrator'. Nothing was changed.".into()
+    } else {
+        format!("Couldn't create a restore point, so nothing was changed. Windows said: {}", raw.lines().map(|x| x.trim()).find(|x| !x.is_empty()).unwrap_or("(no details)"))
+    }
 }
 
 pub fn apply(t: &Tweak, restore_point: bool) -> Result<String, String> {
@@ -234,5 +246,12 @@ mod tests {
     #[test]
     fn every_checkable_tweak_has_a_check() {
         for t in TWEAKS { if t.reversible { assert!(!t.check.is_empty(), "{} needs a check", t.id); } }
+    }
+
+    #[test]
+    fn system_protection_off_gets_a_plain_explanation() {
+        let raw = "Checkpoint-Computer : ... the service cannot be started because it is disabled or does not have enabled devices associated with it.\nFullyQualifiedErrorId : ServiceDisabled";
+        let m = restore_point_error(raw);
+        assert!(m.contains("System Protection is turned off") && m.contains("Nothing was changed") && !m.contains("Checkpoint-Computer"));
     }
 }
