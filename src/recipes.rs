@@ -32,7 +32,7 @@ mod tests {
         let all: Vec<Value> = serde_json::from_str(JSON).expect("valid json");
         assert!(all.len() >= 4);
         for r in &all { assert!(!s(r, "game").is_empty() && r.get("match").is_some()); }
-        for g in ["Minecraft", "Counter-Strike 2", "Apex Legends", "Dota 2"] { assert!(!for_game(g, "").is_empty(), "{g}"); }
+        for g in ["Minecraft", "Counter-Strike 2", "Apex Legends", "Dota 2", "MapleStory"] { assert!(!for_game(g, "").is_empty(), "{g}"); }
         for rec in for_game("Minecraft", "") { for i in &rec.items { assert!(i.text.starts_with("-XX") && i.source.1.starts_with("https://")); } }
     }
     #[test]
