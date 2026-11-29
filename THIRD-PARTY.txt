@@ -59,3 +59,8 @@ SOFTWARE.
 
 valleyofdoom/PC-Tuning (GPL-3.0)
 Some tweak ideas come from the settings documented there. Pitcrew re-implements the registry and service settings with its own code and explanations; no text or scripts from that repository are copied.
+
+
+brucethemoose/Minecraft-Performance-Flags-Benchmarks (MIT)
+Copyright (c) 2022 brucethemoose
+The Minecraft client Java flags in assets/game_recipes.json come from this project. Permission is granted under the MIT License, whose full text is at https://github.com/brucethemoose/Minecraft-Performance-Flags-Benchmarks/blob/main/License.txt

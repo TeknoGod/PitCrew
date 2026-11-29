@@ -17,6 +17,7 @@ use crate::tools;
 use crate::updater::{self, Update};
 use crate::watch;
 use crate::model::SystemInfo;
+use crate::recipes;
 use crate::rules::{self, Confidence, Rec, Severity};
 use crate::scan;
 use crate::tweaks;
@@ -1443,6 +1444,38 @@ impl App {
             && !self.cat_on.contains(&t.id) && !self.cat_applied.contains(&t.id)).cloned().collect()
     }
 
+    /// Community launch options and flags for the picked game, with a Copy button and the source of each.
+    fn recipe_card(&mut self, ui: &mut egui::Ui, name: &str, path: &str) {
+        let list = recipes::for_game(name, path);
+        if list.is_empty() { return; }
+        for r in list {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("Community recipes: {}", r.game)).size(16.0).strong());
+                ui.label(RichText::new(&r.intro).weak().small());
+                for i in &r.items {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&i.label).strong());
+                    ui.label(RichText::new(format!("Where: {}", i.where_)).small());
+                    egui::Frame::new().fill(bg()).corner_radius(6).inner_margin(6).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let shown = if i.text.chars().count() > 160 { format!("{}...", i.text.chars().take(160).collect::<String>()) } else { i.text.clone() };
+                        ui.label(RichText::new(shown).monospace().small());
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Copy").clicked() { ui.ctx().copy_text(i.text.clone()); self.cat_note = Some(format!("Copied: {}", i.label)); }
+                        link_button(ui, &i.source.0, &i.source.1);
+                    });
+                    if !i.note.is_empty() { ui.label(RichText::new(&i.note).small()); }
+                    if !i.evidence.is_empty() { ui.label(RichText::new(format!("Evidence: {}", i.evidence)).color(info()).small()); }
+                }
+                if !r.links.is_empty() { ui.add_space(4.0); ui.label(RichText::new("More from the community (not reviewed by Pitcrew):").weak().small()); }
+                for (l, u) in &r.links { link_button(ui, l, u); }
+            });
+            ui.add_space(6.0);
+        }
+    }
+
     /// One button that fixes a PC Pitcrew has never seen before: no learning period, no earlier runs needed.
     fn quick_fix_card(&mut self, ui: &mut egui::Ui) {
         let list = self.quick_fixes();
@@ -1536,6 +1569,8 @@ impl App {
         ui.add_space(6.0);
 
         self.quick_fix_card(ui);
+        let gpath = games.iter().find(|g| g.0 == picked).map(|g| g.1.clone()).unwrap_or_default();
+        self.recipe_card(ui, &picked, &gpath);
 
         // First look: fixes for a game Pitcrew has never seen, available on its first run
         if let Some((name, r)) = self.first_look.clone() {

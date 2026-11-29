@@ -23,6 +23,10 @@ The first time Pitcrew opens it asks three things: why you're here, what you wan
 
 A one-page site lives in [`docs/`](docs/index.html). To publish it, open the repo's *Settings > Pages* and choose *Deploy from a branch*, branch `main`, folder `/docs`.
 
+## Game recipes
+
+On the Tune tab, picking a game that Pitcrew has community advice for (Minecraft, CS2, Apex, Dota 2 so far) shows a *Community recipes* card: exact launch options or Java flags with a Copy button, where to paste them, who wrote them and how much evidence there is. Pitcrew never edits a launcher or game file for you. Recipes live in `assets/game_recipes.json`, so adding a game is a pull request with a link to the source.
+
 ## What it does
 
 Pitcrew opens as a small window (about 480 x 800) with three main screens and a *More* menu.

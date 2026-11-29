@@ -9,7 +9,8 @@ mod monitor;
 mod startup; mod cpu; mod deep;
 mod gameicons;
 mod overlay;
-mod stream; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util; mod watch;
+mod stream; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod recipes;
+mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util; mod watch;
 mod pslint;
 mod app;
 

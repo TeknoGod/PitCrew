@@ -1,0 +1,58 @@
+[
+  {
+    "game": "Minecraft (Java)",
+    "match": ["minecraft"],
+    "intro": "Minecraft's biggest hitches are Java garbage collection pauses. These flags are tuned for that, and are benchmarked by their author. Paste them into your launcher's JVM arguments box and set your own memory with -Xmx and -Xms (the same value, usually under 8G).",
+    "items": [
+      {
+        "label": "Client Java flags (Java 11 or newer)",
+        "where": "Launcher: Installations > your profile > More options > JVM arguments (or Prism/MultiMC: Settings > Java)",
+        "text": "-XX:+UnlockExperimentalVMOptions -XX:+UnlockDiagnosticVMOptions -XX:+AlwaysPreTouch -XX:+DisableExplicitGC -XX:+UseNUMA -XX:NmethodSweepActivity=1 -XX:ReservedCodeCacheSize=400M -XX:NonNMethodCodeHeapSize=12M -XX:ProfiledCodeHeapSize=194M -XX:NonProfiledCodeHeapSize=194M -XX:-DontCompileHugeMethods -XX:MaxNodeLimit=240000 -XX:NodeLimitFudgeFactor=8000 -XX:+UseVectorCmov -XX:+PerfDisableSharedMem -XX:+UseFastUnorderedTimeStamps -XX:+UseCriticalJavaThreadPriority -XX:ThreadPriorityPolicy=1 -XX:AllocatePrefetchStyle=3 -XX:+UseG1GC -XX:MaxGCPauseMillis=37 -XX:G1HeapRegionSize=16M -XX:G1NewSizePercent=23 -XX:G1ReservePercent=20 -XX:SurvivorRatio=32 -XX:G1MixedGCCountTarget=3 -XX:G1HeapWastePercent=20 -XX:InitiatingHeapOccupancyPercent=10 -XX:G1RSetUpdatingPauseTimePercent=0 -XX:MaxTenuringThreshold=1 -XX:G1SATBBufferEnqueueingThresholdPercent=30 -XX:G1ConcMarkStepDurationMillis=5.0 -XX:G1ConcRSHotCardLimit=16 -XX:G1ConcRefinementServiceIntervalMillis=150 -XX:GCTimeRatio=99",
+        "note": "Mainly smooths out stutter rather than raising peak FPS. Left out the large-pages flags from the source, because they need a Windows security privilege. Remove the whole set if the game won't start.",
+        "evidence": "Benchmarked by the author on their own PCs. Results vary.",
+        "source": ["brucethemoose/Minecraft-Performance-Flags-Benchmarks (MIT)", "https://github.com/brucethemoose/Minecraft-Performance-Flags-Benchmarks"]
+      }
+    ],
+    "links": [
+      ["Sodium: rendering mod, a common large FPS gain", "https://modrinth.com/mod/sodium"]
+    ]
+  },
+  {
+    "game": "Counter-Strike 2",
+    "match": ["counter-strike", "cs2"],
+    "intro": "Most old CS:GO launch options do nothing in CS2, so this list is short on purpose.",
+    "items": [
+      {
+        "label": "Launch options",
+        "where": "Steam: Library > Counter-Strike 2 > Properties > General > Launch Options",
+        "text": "-console +fps_max 0 +fps_max_ui 120 +exec autoexec.cfg",
+        "note": "fps_max 0 removes the in-game frame cap. Leave out the +exec part if you have no autoexec.cfg.",
+        "evidence": "Commonly recommended. The only measured effect is the cap removal.",
+        "source": ["ZapHosting CS2 launch options generator", "https://zap-hosting.com/en/tools/cs2/launch-options-generator"]
+      }
+    ],
+    "links": [
+      ["ArminC AutoExec: a full CS2 config", "https://github.com/ArmynC/ArminC-AutoExec"],
+      ["ndunnett/cs2-config: config plus NVIDIA profile notes", "https://github.com/ndunnett/cs2-config"]
+    ]
+  },
+  {
+    "game": "Apex Legends",
+    "match": ["apex", "r5apex"],
+    "intro": "Apex has no official FPS switch beyond its settings. These community repos have configs that people use, which Pitcrew has not reviewed.",
+    "items": [],
+    "links": [
+      ["rikarsen/apex-config: autoexec plus videoconfig.txt", "https://github.com/rikarsen/apex-config"],
+      ["240hz/ApexConfigs: links to several config sets", "https://github.com/240hz/ApexConfigs"]
+    ]
+  },
+  {
+    "game": "Dota 2",
+    "match": ["dota"],
+    "intro": "Launch options for Dota 2 depend on whether you use DirectX 11 or Vulkan on your GPU. Try one change at a time and run Auto-tune.",
+    "items": [],
+    "links": [
+      ["snyype's Dota 2 launch options", "https://snyype.github.io/"]
+    ]
+  }
+]

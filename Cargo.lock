@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "pitcrew"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "eframe",
  "serde_json",
