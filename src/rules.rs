@@ -80,7 +80,7 @@ pub fn evaluate(si: &SystemInfo) -> Vec<Rec> {
     if si.sys_size_gb > 0.0 {
         let pct = si.sys_free_gb / si.sys_size_gb * 100.0;
         if si.sys_free_gb < 20.0 || pct < 10.0 {
-            let critical = si.sys_free_gb < 5.0 || pct < 5.0;
+            let critical = si.sys_free_gb < 5.0 || (pct < 5.0 && si.sys_free_gb < 15.0);
             let mut r = rec("low_disk", if critical { Severity::Important } else { Severity::Warn }, Confidence::High,
                 if critical { "System drive is almost completely full" } else { "System drive is nearly full" },
                 format!("Only {:.0} GB ({:.0}%) free. Windows needs room for updates, the page file and temp files; a full drive slows everything down.", si.sys_free_gb, pct));
@@ -199,6 +199,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn thirty_eight_gb_of_a_big_drive_is_only_a_warning() {
+        let si = SystemInfo { sys_free_gb: 38.0, sys_size_gb: 931.0, ..Default::default() };
+        // 38 GB is under the 20 GB / 10% "nearly full" bar only by percentage, and it must not be called critical.
+        let r = evaluate(&si);
+        assert!(r.iter().find(|x| x.id == "low_disk").map_or(true, |d| d.severity == Severity::Warn));
+    }
     #[test]
     fn two_gb_free_is_important() {
         let si = SystemInfo { sys_free_gb: 2.0, sys_size_gb: 100.0, ..Default::default() };

@@ -19,6 +19,20 @@ pub fn today_days() -> i64 {
     secs / 86400
 }
 
+/// "YYYY-MM-DD" for a unix timestamp (UTC).
+pub fn date_from_unix(secs: i64) -> String {
+    let z = secs.div_euclid(86400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Parse "YYYY-MM-DD" into days since epoch.
 pub fn parse_date(s: &str) -> Option<i64> {
     let mut it = s.trim().split('-');
@@ -113,5 +127,9 @@ mod tests {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(parse_date("2000-03-01").unwrap() - parse_date("2000-02-28").unwrap(), 2);
         assert!(parse_date("garbage").is_none());
+        assert_eq!(date_from_unix(0), "1970-01-01");
+        assert_eq!(date_from_unix(1_764_374_400), "2025-11-29");
+        let d = parse_date("2026-02-28").unwrap();
+        assert_eq!(date_from_unix(d * 86400 + 5), "2026-02-28");
     }
 }

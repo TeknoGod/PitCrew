@@ -225,6 +225,11 @@ pub fn suspects(changes: &[Change], started_day: i64, window: i64) -> Vec<&Chang
     }).collect()
 }
 
+/// Everything that changed on or after `day` (days since 1970).
+pub fn changes_since(changes: &[Change], day: i64) -> Vec<&Change> {
+    changes.iter().filter(|c| crate::util::parse_date(&c.date).map_or(false, |d| d >= day)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

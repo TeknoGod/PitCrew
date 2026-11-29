@@ -6,13 +6,16 @@ use crate::health::{self, Health};
 use crate::install;
 use crate::tools;
 use crate::updater::{self, Update};
+use crate::watch;
 use crate::model::SystemInfo;
 use crate::rules::{self, Confidence, Rec, Severity};
 use crate::scan;
 use crate::tweaks;
 use crate::util;
 use eframe::egui::{self, Color32, RichText};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 enum Msg {
     Scanned(Result<SystemInfo, String>),
@@ -24,6 +27,14 @@ enum Msg {
     Game(Result<GameReport, String>),
     UpdateFound(Result<Option<Update>, String>),
     UpdateFailed(String),
+    Watch(watch::Event),
+}
+
+fn tab_from_name(n: Option<&str>) -> Tab {
+    match n.unwrap_or("") {
+        "recs" => Tab::Recs, "health" => Tab::Health, "game" => Tab::Game, "community" => Tab::Community, "drivers" => Tab::Drivers,
+        "tools" => Tab::Tools, "tweaks" => Tab::Tweaks, "guides" => Tab::Guides, _ => Tab::Overview,
+    }
 }
 
 #[derive(Clone)]
@@ -60,17 +71,34 @@ pub struct App {
     update: Option<Update>,
     update_note: Option<String>,
     update_busy: bool,
+    watch_shared: Arc<watch::Shared>,
+    watch_settings: watch::Settings,
+    extra_text: String,
+    watching: Option<(String, watch::Sample)>,
+    last_session: Option<(watch::Summary, watch::Verdict)>,
+    history: Vec<watch::Summary>,
+    notice: Option<String>,
 }
 
 impl App {
-    pub fn new(demo: bool, no_update_check: bool, ctx: egui::Context) -> Self {
+    pub fn new(demo: bool, no_update_check: bool, start_tab: Option<&str>, ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
+        theme(&ctx);
+        let settings = watch::load_settings();
+        let shared = Arc::new(watch::Shared { enabled: AtomicBool::new(settings.auto_watch), extra: Mutex::new(settings.extra.clone()) });
+        if !demo {
+            let (wtx, wctx) = (tx.clone(), ctx.clone());
+            watch::spawn(shared.clone(), Box::new(move |e| { let _ = wtx.send(Msg::Watch(e)); wctx.request_repaint(); }));
+        }
         let mut app = App {
-            demo, ctx, tx, rx, tab: Tab::Overview, info: None, recs: vec![], drivers: vec![], scanning: false,
+            demo, ctx, tx, rx, tab: tab_from_name(start_tab), info: None, recs: vec![], drivers: vec![], scanning: false,
             busy: false, error: None, log: vec![], applied: vec![], restore_point: true, guide: guides::GUIDES[0].id,
             confirm: None, pending_wu: None,
             health: None, health_recs: vec![], game_query: String::new(), game_report: None, game_recs: vec![], game_busy: false,
             started_text: String::new(), update: None, update_note: None, update_busy: false,
+            extra_text: settings.extra.join(", "), watch_settings: settings, watch_shared: shared,
+            watching: None, last_session: if demo { Some(watch::demo_session()) } else { None },
+            history: if demo { vec![] } else { watch::load_history(&watch::history_file()) }, notice: None,
         };
         app.start_scan();
         if !no_update_check { app.check_update(); }
@@ -195,6 +223,21 @@ impl App {
                     }
                 }
                 Msg::UpdateFailed(e) => { self.update_busy = false; self.update_note = Some(e); }
+                Msg::Watch(ev) => match ev {
+                    watch::Event::Started { name, .. } => { self.watching = Some((name, watch::Sample::default())); self.notice = None; }
+                    watch::Event::Tick { name, sample } => self.watching = Some((name, sample)),
+                    watch::Event::Ended { summary, verdict } => {
+                        self.watching = None;
+                        self.history = watch::load_history(&watch::history_file());
+                        if summary.duration_s >= 30.0 && !verdict.recs.is_empty() {
+                            if verdict.slower {
+                                self.notice = Some(format!("{} loaded much slower than usual. See Game Doctor for what may have changed.", summary.name));
+                            }
+                            self.game_query = summary.name.clone();
+                            self.last_session = Some((summary, verdict));
+                        }
+                    }
+                },
                 Msg::DriverDone(r) => {
                     self.busy = false;
                     self.log.push(match r { Ok(m) => format!("OK  {m}"), Err(e) => format!("ERR {e}") });
@@ -208,13 +251,73 @@ impl App {
     }
 }
 
+const BG: Color32 = Color32::from_rgb(17, 19, 26);
+const NAV_BG: Color32 = Color32::from_rgb(12, 14, 20);
+const CARD: Color32 = Color32::from_rgb(27, 30, 40);
+const BORDER: Color32 = Color32::from_rgb(44, 48, 62);
+const ACCENT: Color32 = Color32::from_rgb(116, 102, 255);
+const ACCENT_LIGHT: Color32 = Color32::from_rgb(160, 150, 255);
+const GOOD: Color32 = Color32::from_rgb(80, 200, 120);
+const WARN: Color32 = Color32::from_rgb(235, 165, 50);
+const BAD: Color32 = Color32::from_rgb(230, 80, 80);
+const INFO: Color32 = Color32::from_rgb(80, 165, 235);
+const MUTED: Color32 = Color32::from_rgb(120, 126, 142);
+
 fn sev_color(s: Severity) -> Color32 {
-    match s {
-        Severity::Important => Color32::from_rgb(220, 70, 70),
-        Severity::Warn => Color32::from_rgb(230, 160, 40),
-        Severity::Tip => Color32::from_rgb(70, 160, 230),
-        Severity::Info => Color32::GRAY,
-    }
+    match s { Severity::Important => BAD, Severity::Warn => WARN, Severity::Tip => INFO, Severity::Info => MUTED }
+}
+
+fn theme(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BG;
+    v.window_fill = CARD;
+    v.extreme_bg_color = Color32::from_rgb(12, 13, 18);
+    v.faint_bg_color = CARD;
+    v.hyperlink_color = ACCENT_LIGHT;
+    v.selection.bg_fill = ACCENT;
+    v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+    v.window_stroke = egui::Stroke::new(1.0, BORDER);
+    let r = egui::CornerRadius::same(7);
+    v.window_corner_radius = egui::CornerRadius::same(12);
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] { w.corner_radius = r; }
+    v.widgets.inactive.bg_fill = Color32::from_rgb(40, 44, 58);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(40, 44, 58);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(54, 59, 78);
+    ctx.set_visuals(v);
+    ctx.global_style_mut(|st| {
+        st.spacing.item_spacing = egui::vec2(10.0, 8.0);
+        st.spacing.button_padding = egui::vec2(12.0, 6.0);
+    });
+}
+
+fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let r = egui::Frame::new().fill(CARD).stroke(egui::Stroke::new(1.0, BORDER)).corner_radius(10).inner_margin(14).show(ui, add);
+    ui.add_space(8.0);
+    r
+}
+
+fn banner_frame(col: Color32) -> egui::Frame {
+    egui::Frame::new().fill(col.gamma_multiply(0.25)).stroke(egui::Stroke::new(1.0, col)).inner_margin(10)
+}
+
+fn chip(ui: &mut egui::Ui, text: &str, col: Color32) {
+    ui.label(RichText::new(format!(" {text} ")).small().strong().color(Color32::from_rgb(12, 13, 18)).background_color(col));
+}
+
+fn nav_label(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(text).small().color(MUTED));
+}
+
+fn stat_card(ui: &mut egui::Ui, title: &str, big: &str, small: &str, bar: Option<(f32, Color32)>, note: Option<Color32>) {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.set_min_height(86.0);
+        ui.label(RichText::new(title).small().color(MUTED));
+        ui.label(RichText::new(big).size(16.0).strong().color(note.unwrap_or(Color32::WHITE)));
+        if let Some((f, c)) = bar { ui.add(egui::ProgressBar::new(f).fill(c).desired_height(8.0)); }
+        ui.label(RichText::new(small).weak());
+    });
 }
 
 fn link_button(ui: &mut egui::Ui, label: &str, url: &str) {
@@ -224,10 +327,10 @@ fn link_button(ui: &mut egui::Ui, label: &str, url: &str) {
 fn show_recs(ui: &mut egui::Ui, recs: &[Rec]) -> Option<(Tab, Option<&'static str>)> {
     let mut goto = None;
     for r in recs {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
+        card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{:?}", r.severity).to_uppercase()).color(sev_color(r.severity)).strong());
+                chip(ui, &format!("{:?}", r.severity).to_uppercase(), sev_color(r.severity));
                 ui.label(RichText::new(&r.title).strong());
                 let c = match r.confidence { Confidence::High => "high confidence", Confidence::Medium => "medium confidence", Confidence::Low => "low confidence" };
                 ui.label(RichText::new(c).weak().small());
@@ -248,9 +351,9 @@ impl eframe::App for App {
         self.poll();
 
         if let Some(u) = self.update.clone() {
-            egui::Panel::top("update").show_inside(root, |ui| {
+            egui::Panel::top("update").frame(banner_frame(GOOD)).show_inside(root, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("Update available: Pitcrew {} (you have {})", u.version, updater::VERSION)).strong().color(Color32::from_rgb(90, 200, 120)));
+                    ui.label(RichText::new(format!("Update available: Pitcrew {} (you have {})", u.version, updater::VERSION)).strong());
                     if ui.add_enabled(!self.update_busy, egui::Button::new("Update now")).clicked() { self.apply_update(); }
                     if !u.page.is_empty() { link_button(ui, "What's new", &u.page); }
                     if u.sha256.is_none() { ui.label(RichText::new("no checksum published, so it can't auto-install").weak()); }
@@ -258,34 +361,72 @@ impl eframe::App for App {
                 if let Some(n) = &self.update_note { ui.label(n); }
             });
         }
-
-        egui::Panel::top("top").show_inside(root, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Pitcrew");
-                ui.label(RichText::new(format!("v{}", updater::VERSION)).weak());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!self.scanning, egui::Button::new("Rescan")).clicked() { self.start_scan(); }
-                    if ui.add_enabled(!self.update_busy, egui::Button::new("Check for updates")).clicked() { self.update_note = None; self.check_update(); }
-                    if self.demo { ui.label(RichText::new("DEMO DATA").color(Color32::YELLOW)); }
-                    if self.scanning || self.update_busy { ui.spinner(); }
+        if let Some(n) = self.notice.clone() {
+            egui::Panel::top("notice").frame(banner_frame(WARN)).show_inside(root, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(n).strong());
+                    if ui.button("Open Game Doctor").clicked() { self.tab = Tab::Game; self.notice = None; }
+                    if ui.button("Dismiss").clicked() { self.notice = None; }
                 });
             });
-            ui.horizontal_wrapped(|ui| {
-                for (t, label) in [(Tab::Overview, "Overview"), (Tab::Recs, "Recommendations"), (Tab::Health, "Health"), (Tab::Game, "Game Doctor"),
-                                   (Tab::Community, "Community fixes"), (Tab::Drivers, "Drivers"), (Tab::Tools, "Tools for your PC"),
-                                   (Tab::Tweaks, "Safe tweaks"), (Tab::Guides, "Guides")] {
-                    ui.selectable_value(&mut self.tab, t, label);
-                }
+        }
+
+        egui::Panel::left("nav").resizable(false).default_size(214.0).frame(egui::Frame::new().fill(NAV_BG).inner_margin(14)).show_inside(root, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Pitcrew").size(26.0).strong().color(ACCENT_LIGHT));
+                ui.label(RichText::new(format!("v{}", updater::VERSION)).weak().small());
             });
-            if self.update.is_none() { if let Some(n) = &self.update_note { ui.label(RichText::new(n).weak()); } }
+            ui.label(RichText::new("Honest PC tuning").weak());
+            ui.add_space(14.0);
+            let bad = |r: &[Rec]| r.iter().filter(|x| x.severity >= Severity::Warn).count();
+            let recs_n = bad(&self.recs);
+            let health_n = bad(&self.health_recs);
+            nav_label(ui, "OVERVIEW");
+            self.nav(ui, Tab::Overview, "Home", 0);
+            nav_label(ui, "DIAGNOSE");
+            self.nav(ui, Tab::Recs, "Recommendations", recs_n);
+            self.nav(ui, Tab::Health, "Health", health_n);
+            self.nav(ui, Tab::Game, "Game Doctor", 0);
+            nav_label(ui, "FIX");
+            self.nav(ui, Tab::Tweaks, "Safe tweaks", 0);
+            self.nav(ui, Tab::Community, "Community fixes", 0);
+            self.nav(ui, Tab::Drivers, "Drivers", 0);
+            nav_label(ui, "LEARN");
+            self.nav(ui, Tab::Tools, "Tools for your PC", 0);
+            self.nav(ui, Tab::Guides, "Guides", 0);
+
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                ui.add_space(4.0);
+                if self.demo { ui.label(RichText::new("DEMO DATA").color(WARN).small()); }
+                if let Some((name, _)) = &self.watching { ui.label(RichText::new(format!("Watching {name}")).color(GOOD).small()); }
+                else if self.watch_settings.auto_watch { ui.label(RichText::new("Waiting for a game").weak().small()); }
+                if ui.add_enabled(!self.update_busy, egui::Button::new("Check for updates")).clicked() { self.update_note = None; self.check_update(); }
+                if ui.add_enabled(!self.scanning, egui::Button::new("Rescan this PC")).clicked() { self.start_scan(); }
+                if self.scanning || self.update_busy { ui.spinner(); }
+                if self.update.is_none() { if let Some(n) = &self.update_note { ui.label(RichText::new(n).weak().small()); } }
+            });
         });
 
-        egui::CentralPanel::default().show_inside(root, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(20)).show_inside(root, |ui| {
             if let Some(e) = &self.error { ui.colored_label(Color32::LIGHT_RED, e); }
             let Some(si) = self.info.clone() else {
-                if self.scanning { ui.label("Scanning your PC..."); }
+                if self.scanning { ui.add_space(40.0); ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Reading your PC...").size(18.0)); }); }
                 return;
             };
+            let (title, sub) = match self.tab {
+                Tab::Overview => ("Your PC".to_string(), format!("{} {}  -  {}", si.manufacturer, si.model, si.os_name())),
+                Tab::Recs => ("Recommendations".into(), "What Pitcrew would change on this PC, most important first.".into()),
+                Tab::Health => ("Health".into(), "What Windows has actually been logging, plus drive health and what is running.".into()),
+                Tab::Game => ("Game Doctor".into(), "Watches your games and works out why one suddenly loads slowly.".into()),
+                Tab::Community => ("Community fixes".into(), "Fixes people found on GitHub and forums, matched to your hardware.".into()),
+                Tab::Drivers => ("Drivers".into(), "Official sources only. Nothing installs without your confirmation.".into()),
+                Tab::Tools => ("Tools for your PC".into(), "Picked for your hardware and for what the checks found.".into()),
+                Tab::Tweaks => ("Safe tweaks".into(), "Small, single-purpose changes. Every one can be reverted.".into()),
+                Tab::Guides => ("Guides".into(), "Step by step, in plain language.".into()),
+            };
+            ui.label(RichText::new(title).size(26.0).strong());
+            ui.label(RichText::new(sub).weak());
+            ui.add_space(10.0);
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
                 Tab::Overview => self.overview(ui, &si),
                 Tab::Recs => self.recs_tab(ui),
@@ -303,26 +444,99 @@ impl eframe::App for App {
 }
 
 impl App {
-    fn overview(&mut self, ui: &mut egui::Ui, si: &SystemInfo) {
-        let gpu = si.gpus.iter().map(|g| g.name.clone()).collect::<Vec<_>>().join(", ");
-        let rows: Vec<(&str, String)> = vec![
-            ("System", format!("{} {}", si.manufacturer, si.model)),
-            ("Windows", format!("{} (build {}){}", si.os_name(), si.os_build, if si.is_laptop { " - laptop" } else { "" })),
-            ("CPU", format!("{} ({} cores / {} threads)", si.cpu_name, si.cores, si.threads)),
-            ("RAM", format!("{:.1} GB, running {} MHz (rated {} MHz)", si.ram_gb, si.ram_running_mhz, si.ram_rated_mhz)),
-            ("Graphics", gpu),
-            ("Windows drive", format!("{} - {:.0} GB free of {:.0} GB", if si.sys_drive_media.is_empty() { "unknown type" } else { &si.sys_drive_media }, si.sys_free_gb, si.sys_size_gb)),
-            ("Power plan", si.power_plan_name().to_string()),
-            ("Startup apps", si.startup.len().to_string()),
-        ];
-        egui::Grid::new("ov").num_columns(2).spacing([20.0, 8.0]).show(ui, |ui| {
-            for (k, v) in rows { ui.label(RichText::new(k).strong()); ui.label(v); ui.end_row(); }
+    fn nav(&mut self, ui: &mut egui::Ui, tab: Tab, label: &str, badge: usize) {
+        let selected = self.tab == tab;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+        if selected || resp.hovered() {
+            ui.painter().rect_filled(rect, 7.0, if selected { ACCENT } else { Color32::from_rgb(34, 38, 52) });
+        }
+        let col = if selected { Color32::WHITE } else { Color32::from_rgb(205, 209, 222) };
+        ui.painter().text(rect.left_center() + egui::vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), col);
+        if badge > 0 {
+            let c = rect.right_center() - egui::vec2(18.0, 0.0);
+            ui.painter().circle_filled(c, 10.0, if selected { Color32::WHITE } else { WARN });
+            ui.painter().text(c, egui::Align2::CENTER_CENTER, badge.to_string(), egui::FontId::proportional(12.0), Color32::from_rgb(12, 13, 18));
+        }
+        if resp.clicked() { self.tab = tab; }
+    }
+
+    fn watch_status(&mut self, ui: &mut egui::Ui, compact: bool) {
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Game watching").strong());
+                if self.watch_settings.auto_watch { chip(ui, "ON", GOOD); } else { chip(ui, "OFF", MUTED); }
+            });
+            if let Some((name, sm)) = &self.watching {
+                let secs = sm.t as u64;
+                ui.label(RichText::new(format!("Watching {name}  -  {}:{:02}", secs / 60, secs % 60)).color(GOOD).strong());
+                ui.label(format!("game {:.1} cores, {:.1} GB RAM, reading {:.0} MB/s, {:.1} GB RAM free", sm.cores, sm.ram_mb / 1024.0, sm.read_mbs, sm.free_ram_mb / 1024.0));
+            } else if self.watch_settings.auto_watch {
+                ui.label("Waiting for a game to start. Pitcrew measures how each game loads and tells you when it gets slower than your usual.");
+            } else {
+                ui.label("Turned off. Turn it on in Game Doctor to have loading times tracked automatically.");
+            }
+            if compact {
+                if let Some((s, v)) = &self.last_session {
+                    let load = s.load_secs.map(|l| format!("{l:.0} s to load")).unwrap_or_else(|| "no load measured".into());
+                    ui.label(RichText::new(format!("Last: {}  -  {load}{}", s.name, if v.slower { "  (slower than usual)" } else { "" })).weak());
+                }
+                if ui.link("Open Game Doctor").clicked() { self.tab = Tab::Game; }
+            }
         });
-        ui.add_space(12.0);
-        let n = |s: Severity| self.recs.iter().filter(|r| r.severity == s).count();
-        ui.label(format!("{} important, {} warnings, {} tips. See Recommendations.", n(Severity::Important), n(Severity::Warn), n(Severity::Tip)));
+    }
+
+    fn overview(&mut self, ui: &mut egui::Ui, si: &SystemInfo) {
+        let mut all: Vec<Rec> = self.recs.iter().chain(self.health_recs.iter()).cloned().collect();
+        all.sort_by(|a, b| b.severity.cmp(&a.severity));
+        let count = |s: Severity| all.iter().filter(|r| r.severity == s).count();
+        let (imp, warn, tip) = (count(Severity::Important), count(Severity::Warn), count(Severity::Tip));
+        let serious = imp + warn;
+
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if serious == 0 {
+                ui.label(RichText::new("Looking good").size(26.0).strong().color(GOOD));
+                ui.label("No serious problems found.");
+            } else {
+                let col = if imp > 0 { BAD } else { WARN };
+                ui.label(RichText::new(format!("{serious} thing{} worth fixing", if serious == 1 { "" } else { "s" })).size(26.0).strong().color(col));
+                ui.label(format!("{imp} important, {warn} warning{}, {tip} tip{}", if warn == 1 { "" } else { "s" }, if tip == 1 { "" } else { "s" }));
+            }
+            if self.health.is_none() && self.error.is_none() {
+                ui.horizontal(|ui| { ui.spinner(); ui.label(RichText::new("Still reading Windows' logs...").weak()); });
+            }
+        });
+
+        let top: Vec<Rec> = all.iter().filter(|r| r.severity >= Severity::Warn).take(3).cloned().collect();
+        if !top.is_empty() {
+            ui.label(RichText::new("Fix these first").size(18.0).strong());
+            if let Some((t, g)) = show_recs(ui, &top) { self.tab = t; if let Some(g) = g { self.guide = g; } }
+            if all.len() > top.len() && ui.link(format!("See all {} findings", all.len())).clicked() { self.tab = Tab::Recs; }
+            ui.add_space(8.0);
+        }
+
+        self.watch_status(ui, true);
+
+        ui.label(RichText::new("This PC").size(18.0).strong());
+        let gpu = si.gpus.iter().map(|g| g.name.clone()).collect::<Vec<_>>().join(", ");
+        let ram_note = if si.ram_rated_mhz > 0 && si.ram_running_mhz > 0 && si.ram_running_mhz + 100 < si.ram_rated_mhz { Some(WARN) } else { None };
+        let free_frac = if si.sys_size_gb > 0.0 { (si.sys_free_gb / si.sys_size_gb) as f32 } else { 1.0 };
+        let disk_col = if si.sys_free_gb < 5.0 || free_frac < 0.05 { BAD } else if si.sys_free_gb < 20.0 || free_frac < 0.10 { WARN } else { GOOD };
+        ui.columns(3, |c| {
+            stat_card(&mut c[0], "PROCESSOR", &si.cpu_name, &format!("{} cores / {} threads", si.cores, si.threads), None, None);
+            stat_card(&mut c[1], "MEMORY", &format!("{:.0} GB", si.ram_gb.round()), &format!("running {} MHz, rated {} MHz", si.ram_running_mhz, si.ram_rated_mhz), None, ram_note);
+            stat_card(&mut c[2], "GRAPHICS", &gpu, &si.gpus.first().map(|g| format!("driver {}", if g.driver_date.is_empty() { "date unknown" } else { &g.driver_date })).unwrap_or_default(), None, None);
+        });
         ui.add_space(8.0);
-        ui.label(RichText::new("Nothing is uploaded. Driver installs only ever come from Windows Update or approved vendor packages via winget, and always ask you first.").weak());
+        ui.columns(3, |c| {
+            stat_card(&mut c[0], "WINDOWS DRIVE", &format!("{} - {:.0} GB free", if si.sys_drive_media.is_empty() { "drive" } else { &si.sys_drive_media }, si.sys_free_gb),
+                &format!("of {:.0} GB", si.sys_size_gb), Some(((1.0 - free_frac).clamp(0.0, 1.0), disk_col)), None);
+            stat_card(&mut c[1], "WINDOWS", si.os_name(), &format!("build {}  -  power plan: {}", si.os_build, si.power_plan_name()), None, None);
+            stat_card(&mut c[2], "STARTUP", &format!("{} programs", si.startup.len()), if si.startup.len() > 12 { "more than you likely need" } else { "looks reasonable" }, None, if si.startup.len() > 12 { Some(WARN) } else { None });
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new("Everything stays on this PC. Driver installs only come from Windows Update or approved vendor packages, and always ask first.").weak().small());
     }
 
     fn recs_tab(&mut self, ui: &mut egui::Ui) {
@@ -348,7 +562,7 @@ impl App {
         }
         ui.add_space(6.0);
         for d in &self.drivers {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let (txt, col) = match d.status {
                     DriverStatus::Ok => ("OK", Color32::from_rgb(90, 200, 120)),
@@ -379,7 +593,7 @@ impl App {
         let mut action: Option<(&'static str, bool)> = None;
         for t in tweaks::TWEAKS {
             let applied = self.applied.iter().any(|a| a == t.id);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t.name).strong());
@@ -422,7 +636,7 @@ impl App {
         if found.is_empty() { ui.label("No community fixes match this hardware."); }
         let mut go_tweaks = false;
         for f in found {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(f.title).strong());
@@ -521,7 +735,82 @@ impl App {
         self.timeline(ui, &h);
     }
 
+    fn watch_section(&mut self, ui: &mut egui::Ui) {
+        self.watch_status(ui, false);
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut changed = false;
+            if ui.checkbox(&mut self.watch_settings.auto_watch, "Watch for games automatically while Pitcrew is open").changed() {
+                self.watch_shared.enabled.store(self.watch_settings.auto_watch, Ordering::Relaxed);
+                changed = true;
+            }
+            ui.label(RichText::new("Games are recognised by where they are installed (Steam, Epic, GOG, Riot, Xbox, EA, Ubisoft, Nexon). It reads process names, CPU, memory and disk activity. Nothing is recorded outside this PC.").weak().small());
+            ui.horizontal(|ui| {
+                ui.label("Also watch these programs:");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.extra_text).hint_text("e.g. maplestory, blender").desired_width(260.0));
+                if r.lost_focus() {
+                    self.watch_settings.extra = self.extra_text.split(',').map(|x| x.trim().to_string()).filter(|x| x.len() >= 3).collect();
+                    if let Ok(mut e) = self.watch_shared.extra.lock() { *e = self.watch_settings.extra.clone(); }
+                    changed = true;
+                }
+            });
+            if changed { watch::save_settings(&self.watch_settings); }
+        });
+
+        if let Some((sum, verdict)) = self.last_session.clone() {
+            let mut goto = None;
+            let mut rerun = false;
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("Last session: {}  -  {}", sum.name, util::date_from_unix(sum.start_unix))).size(17.0).strong());
+                let load = sum.load_secs.map(|l| format!("loaded in {l:.0} s, reading {:.1} GB", sum.load_read_mb / 1024.0)).unwrap_or_else(|| "no loading phase measured".into());
+                ui.label(format!("{load}; ran {:.0} min; peak {:.1} GB RAM", sum.duration_s / 60.0, sum.peak_ram_mb / 1024.0));
+                if let Some(b) = verdict.baseline_secs { ui.label(RichText::new(format!("Your usual: about {b:.0} s (from {} earlier sessions)", verdict.previous_sessions)).weak()); }
+                ui.add_space(6.0);
+                goto = show_recs(ui, &verdict.recs);
+                if verdict.slower {
+                    ui.add_space(4.0);
+                    match (verdict.last_good_unix, &self.health) {
+                        (Some(good), Some(h)) => {
+                            let day = good.div_euclid(86400);
+                            let since = health::changes_since(&h.changes, day);
+                            ui.label(RichText::new(format!("What changed since your last normal session ({})", util::date_from_unix(good))).strong());
+                            if since.is_empty() {
+                                ui.label("Nothing was installed or updated on this PC since then, so the cause may be outside it. For an online game, check whether its servers or a patch are the problem.");
+                            }
+                            for c in since { ui.label(format!("{}  -  {}  -  {}", c.date, c.kind, c.what)); }
+                        }
+                        _ => { ui.label(RichText::new("Still reading the recent-changes list...").weak()); }
+                    }
+                }
+                ui.add_space(6.0);
+                if ui.add_enabled(!self.game_busy, egui::Button::new(format!("Run the full check on {}", sum.name))).clicked() { rerun = true; }
+            });
+            if let Some((t, g)) = goto { self.tab = t; if let Some(g) = g { self.guide = g; } }
+            if rerun { self.game_query = sum.name.clone(); self.error = None; self.run_game(); }
+        }
+
+        if !self.history.is_empty() {
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Recent sessions").strong());
+                egui::Grid::new("history").num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
+                    for h in self.history.iter().rev().take(8) {
+                        ui.label(util::date_from_unix(h.start_unix));
+                        ui.label(&h.name);
+                        ui.label(h.load_secs.map(|l| format!("load {l:.0} s")).unwrap_or_else(|| "load not measured".into()));
+                        ui.label(format!("ran {:.0} min", h.duration_s / 60.0));
+                        ui.end_row();
+                    }
+                });
+            });
+        }
+        ui.label(RichText::new("Check one program now").size(18.0).strong());
+        ui.add_space(4.0);
+    }
+
     fn game_tab(&mut self, ui: &mut egui::Ui, _si: &SystemInfo) {
+        self.watch_section(ui);
         ui.label("Used to run fine and now it lags? Type the program's name. If it is running, Pitcrew watches disk, CPU, memory and Defender for about 6 seconds, so start the game and scan while it is loading or lagging.");
         ui.horizontal(|ui| {
             ui.label("Program:");
@@ -561,7 +850,7 @@ impl App {
         ui.add_space(4.0);
         let list = tools::recommend(si, self.health.as_ref());
         for t in list {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
+            card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t.name).strong());

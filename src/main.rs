@@ -1,4 +1,7 @@
-mod community; mod cpu; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util;
+// Release builds on Windows are GUI programs: no black console window behind the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod community; mod cpu; mod drivers; mod game; mod guides; mod health; mod install; mod model; mod rules; mod scan; mod tools; mod tweaks; mod updater; mod util; mod watch;
 mod app;
 
 fn text_report(demo: bool) {
@@ -21,18 +24,41 @@ fn text_report(demo: bool) {
     }
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn AttachConsole(process_id: u32) -> i32;
+}
+
+/// Without a console window, an unexpected crash would vanish silently. Leave a note the user can send me.
+fn install_crash_log() {
+    std::panic::set_hook(Box::new(|info| {
+        let dir = watch::data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("crash.log"), format!("{info}\n"));
+    }));
+}
+
 fn main() -> eframe::Result<()> {
+    install_crash_log();
     let args: Vec<String> = std::env::args().collect();
     let demo = args.iter().any(|a| a == "--demo");
     let no_update_check = args.iter().any(|a| a == "--no-update-check");
     updater::cleanup_old();
     if args.iter().any(|a| a == "--report") {
+        // The text report prints to the terminal you launched it from, even though the app has no console of its own.
+        #[cfg(windows)]
+        unsafe { AttachConsole(0xFFFF_FFFF); }
         text_report(demo);
         return Ok(());
     }
+    // Hidden helpers for testing and screenshots: --tab=game  --size=1100x1300
+    let arg = |k: &str| args.iter().find_map(|a| a.strip_prefix(k).map(String::from));
+    let start_tab = arg("--tab=");
+    let size = arg("--size=").and_then(|s| { let (w, h) = s.split_once('x')?; Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]) }).unwrap_or([1120.0, 780.0]);
     let opts = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1040.0, 700.0]).with_title("Pitcrew"),
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size(size).with_title("Pitcrew"),
         ..Default::default()
     };
-    eframe::run_native("Pitcrew", opts, Box::new(move |cc| Ok(Box::new(app::App::new(demo, no_update_check, cc.egui_ctx.clone())))))
+    eframe::run_native("Pitcrew", opts, Box::new(move |cc| Ok(Box::new(app::App::new(demo, no_update_check, start_tab.as_deref(), cc.egui_ctx.clone())))))
 }

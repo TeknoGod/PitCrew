@@ -20,12 +20,20 @@ Pitcrew checks GitHub for new releases when it starts and shows an **Update now*
 | **Overview** | Your hardware at a glance: CPU, RAM (and whether it runs at its rated speed), GPU, drive type, power plan, startup load. |
 | **Recommendations** | Plain-language advice from your hardware, including whether Windows 10 or 11 suits this PC better. Each has a severity, a confidence level and the trade-off. |
 | **Health** | Reads Windows' own logs for the last 30 days: graphics-driver crashes, hardware (WHEA) errors, disk errors, unexpected shutdowns, blue screens, repeat app crashes. Also drive health, what's using RAM/CPU now, and a timeline of what changed recently. |
-| **Game Doctor** | "It ran great before and now it lags." Type the program's name. It finds where it's installed (SSD or HDD?), watches disk, CPU, RAM and Defender while it runs, looks for crashes, and shows which updates/driver installs/programs landed just before the lag began. |
+| **Game Doctor** | "It ran great before and now it lags." **Pitcrew watches for games automatically while it's open.** It measures how long each game takes to load, remembers it, and tells you when loading gets much slower than your own usual, with a list of what changed on the PC since the last normal session. You can also type any program's name for a full check: where it's installed (SSD or HDD?), disk, CPU, RAM and Defender activity, crashes. |
 | **Community fixes** | Fixes people found on GitHub and forums, matched to your GPU, with symptoms, risk and how to undo. Includes the MPO fix for flicker and alt-tab stutter (see [MPO-GPU-FIX](https://github.com/RedDot-3ND7355/MPO-GPU-FIX)). |
 | **Drivers** | Driver age per GPU, links to the official vendor pages, and one-click installs from Windows Update or approved vendor packages via winget. |
 | **Tools for your PC** | Utilities chosen for your hardware and your findings: vendor tools (NVIDIA App, Samsung Magician, SeaTools...), HWiNFO, CrystalDiskInfo, DDU for clean GPU reinstalls, and more. |
 | **Safe tweaks** | Small, single-purpose changes that can be reverted to your exact previous value (power plan, Game Mode, background game recording, mouse acceleration, transparency, MPO). |
 | **Guides** | Step-by-step guides the findings link to: XMP/EXPO, SSD upgrade, clean driver install, Defender exclusion, RAM test and more. |
+
+## How the game watcher works
+
+- Games are recognised by where they are installed (Steam, Epic, GOG, Riot, Xbox, EA, Ubisoft, Nexon). You can add names of your own, such as `maplestory`.
+- Every two seconds it reads the game's CPU, memory and disk reads, using light native calls, so the watcher doesn't add to the lag it is looking for.
+- A "load" is the first burst of heavy disk reading after the game starts. Once there are three sessions of a game, a load that is both 50% slower than your median and at least 10 seconds slower is flagged.
+- Sessions are saved in `%APPDATA%\Pitcrew\sessions.json` (newest 30 per game). Nothing leaves your PC. You can turn watching off in Game Doctor.
+- It can't know how a game loaded before Pitcrew started watching, so the first few sessions only build the baseline.
 
 ## Safety, in plain words
 
@@ -44,6 +52,7 @@ You need [Rust](https://rustup.rs) and, on Windows, the Visual Studio C++ build 
 cargo run --release            # run
 cargo run --release -- --demo  # run with sample data (works on any OS)
 cargo run --release -- --report --demo   # text report, no window
+cargo run --release -- --demo --tab=game # open a given tab (overview, recs, health, game, community, drivers, tools, tweaks, guides)
 cargo test
 ```
 
@@ -70,3 +79,4 @@ Or let GitHub build it: push to `main` and download `pitcrew-windows` from the A
 - It can't see inside a game, so Game Doctor reports what the PC was doing, not what the game was doing.
 - Temperatures and clocks need a sensor tool. Pitcrew points you to HWiNFO rather than guess.
 - Pitcrew is unsigned, so Windows warns on first run.
+- The app has no console window. If it ever crashes, it leaves a note at `%APPDATA%\Pitcrew\crash.log`; send me that.

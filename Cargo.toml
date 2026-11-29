@@ -1,8 +1,9 @@
 [package]
 name = "pitcrew"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
 eframe = "0.37.0"
 serde_json = "1.0.154"
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
